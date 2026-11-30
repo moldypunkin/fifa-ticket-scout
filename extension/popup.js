@@ -432,6 +432,19 @@ function loadData() {
         const axsTokenKey = axsTokenId ? `axs:${axsTokenId}` : null;
         if (axsTokenKey && games[axsTokenKey]) activeKey = axsTokenKey;
         else if (games[axsKey]) activeKey = axsKey;
+        else {
+          // Veritix keys its seats on the token from the api url, and that
+          // token is only in a tix.axs.com path. AXS routes through
+          // shop.axs.com first, where there is no token to read — so this
+          // event was captured and stored and the dashboard still came up
+          // empty, which is indistinguishable from capturing nothing. The
+          // parser records the page's own `e=` id beside the seats; match on
+          // it rather than leaving the user to guess which tab to stand on.
+          const byPageId = Object.keys(games).find(
+            (k) => k.indexOf("axs:") === 0 && games[k] && games[k].axsPageId &&
+              String(games[k].axsPageId) === String(axsEventId));
+          if (byPageId) activeKey = byPageId;
+        }
       } else if (vsEventId) {
         const vsKey = `vividseats:${vsEventId}`;
         if (games[vsKey]) activeKey = vsKey;

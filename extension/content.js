@@ -192,6 +192,10 @@ window.addEventListener("message", (event) => {
       // info in the API response itself.
       eventInfo: event.data.eventInfo,
       amEventId: event.data.amEventId,
+      // The AXS page's own `e=` id. Veritix stores seats under the token from
+      // the api url, which only appears on tix.axs.com; this is what lets the
+      // dashboard find them from shop.axs.com too.
+      axsPageId: event.data.axsPageId,
     });
   }
 

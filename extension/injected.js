@@ -215,6 +215,26 @@
   let lastScanEndTime = 0;
   const SCAN_COOLDOWN_MS = 60000;
 
+  // The `e=` id in the AXS page url, carried with each capture the way
+  // amEventId is for Account Manager.
+  //
+  // Veritix seats are stored under the opaque token from the API url, and that
+  // token only ever appears in a tix.axs.com PATH. AXS routes through
+  // shop.axs.com first, where the url carries `e=` and no token — so a
+  // dashboard opened on the shop page looked up a key nothing had written and
+  // showed an empty event, with a capture that had in fact worked perfectly
+  // and logs with nothing wrong in them. Recording the page id beside the
+  // seats lets the popup resolve the event from either page.
+  function axsPageEventId() {
+    try {
+      const a = window.__axsAdapter;
+      const id = a && a.getEventId ? a.getEventId() : null;
+      return id || undefined;
+    } catch (e) {
+      return undefined;
+    }
+  }
+
   function shouldCapture(url) {
     // For Ticketmaster, never auto-capture page requests — except Account
     // Manager, whose inventory only arrives that way.
@@ -1431,7 +1451,8 @@
       { type: "FIFA_TICKET_SCOUT", url: toAbsoluteUrl(url), body,
             eventInfo: pageEventInfo(),
             // ISM urls name no event; pair the payload with the id we resolved.
-            amEventId: isTicketmasterAM ? amUrlToken() : undefined },
+            amEventId: isTicketmasterAM ? amUrlToken() : undefined,
+            axsPageId: isAxs ? axsPageEventId() : undefined },
       "*"
     );
   }
@@ -2079,7 +2100,8 @@
           { type: "FIFA_TICKET_SCOUT", url: toAbsoluteUrl(url), body,
             eventInfo: pageEventInfo(),
             // ISM urls name no event; pair the payload with the id we resolved.
-            amEventId: isTicketmasterAM ? amUrlToken() : undefined },
+            amEventId: isTicketmasterAM ? amUrlToken() : undefined,
+            axsPageId: isAxs ? axsPageEventId() : undefined },
           "*"
         );
         maybeFollowUp(url, body);
@@ -2177,7 +2199,8 @@
           window.postMessage(
             { type: "FIFA_TICKET_SCOUT", url: toAbsoluteUrl(this._ftsUrl), body,
               eventInfo: pageEventInfo(),
-              amEventId: isTicketmasterAM ? amUrlToken() : undefined },
+              amEventId: isTicketmasterAM ? amUrlToken() : undefined,
+            axsPageId: isAxs ? axsPageEventId() : undefined },
             "*"
           );
           maybeFollowUp(this._ftsUrl, body);

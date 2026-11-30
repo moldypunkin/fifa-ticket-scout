@@ -781,7 +781,8 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   const tabId = sender?.tab?.id;
 
   if (message.type === "API_RESPONSE") {
-    processApiResponse(message.url, message.body, tabId, message.eventInfo, message.amEventId);
+    processApiResponse(message.url, message.body, tabId, message.eventInfo,
+      message.amEventId, message.axsPageId);
   }
   if (message.type === "CLEAR_DATA") {
     chrome.storage.session.remove("scannedGames");
@@ -920,7 +921,7 @@ function startTicketmasterScan(eventId, tabId, force) {
   }
 }
 
-async function processApiResponse(url, body, tabId, eventInfo, amEventId) {
+async function processApiResponse(url, body, tabId, eventInfo, amEventId, axsPageId) {
   if (!body) return;
 
   const site = siteFromUrl(url);
@@ -1069,7 +1070,16 @@ async function processApiResponse(url, body, tabId, eventInfo, amEventId) {
   }
 
   if (site === "axs" && url.includes("/veritix/start-flow/") && body) {
-    axsIndexEvent(axsOnsaleToken(url), body);
+    // The Veritix token first, because that is what this url carries.
+    //
+    // axsOnsaleToken() reads an `onsaleId` QUERY parameter, which the
+    // marketplace urls have and /veritix/start-flow/v1/<token> does not — so
+    // it returned "" here, axsIndexEvent() gave up at its own guard, and the
+    // venue in this payload was thrown away on every Veritix event. The
+    // symptom is quiet and expensive: the dashboard logs "No venue on this
+    // event — using the section heuristic" and tiers every seat by guesswork
+    // instead of by the venue's own seating map.
+    axsIndexEvent(axsVeritixToken(url) || axsOnsaleToken(url), body);
   }
 
   if (site === "axs" && url.includes("/axsmarketplace/offers") &&
@@ -1101,7 +1111,7 @@ async function processApiResponse(url, body, tabId, eventInfo, amEventId) {
       await axsIndexVeritixPrices(token, body);
     } else if (/offer\/search/i.test(url) && body && Array.isArray(body.offers)) {
       await enforceGameLimit(`${site}:${token}`);
-      await saveAxsVeritixSeats(token, body, tabId, site, eventInfo);
+      await saveAxsVeritixSeats(token, body, tabId, site, eventInfo, axsPageId);
     }
   }
 
@@ -4713,7 +4723,7 @@ async function axsPersistVeritixPrices(token, byOffer) {
   }
 }
 
-async function saveAxsVeritixSeats(token, body, tabId, site, eventInfo) {
+async function saveAxsVeritixSeats(token, body, tabId, site, eventInfo, axsPageId) {
   if (!body || !Array.isArray(body.offers)) return;
 
   const gameKey = `${site}:${token}`;
@@ -4753,6 +4763,11 @@ async function saveAxsVeritixSeats(token, body, tabId, site, eventInfo) {
     currency: "USD",
     performanceId: token,
   };
+
+  // The id the PAGE url carries, kept beside the seats so the dashboard can
+  // find this event from shop.axs.com as well as from tix.axs.com. Only the
+  // latter has the token these seats are keyed on.
+  if (axsPageId) games[gameKey].axsPageId = String(axsPageId);
 
   const venueName = games[gameKey].match && games[gameKey].match.venue;
   logTierMapping(venueName);

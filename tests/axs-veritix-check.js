@@ -468,6 +468,58 @@ const INFO = { name: "The Midland Theatre - Select", date: null, venue: "The Mid
     reserved.length === 1 && reserved[0].attributes.indexOf("general admission") === -1);
 
   out("");
+  out("--- the venue reaches the game ---");
+  // Seen on a live GA event at The Truman: the dashboard logged "No venue on
+  // this event — using the section heuristic" while start-flow was carrying
+  // onsaleInformation.venues[0].name = "The Truman" all along. The dispatch
+  // was reading the token with axsOnsaleToken(), which looks for an `onsaleId`
+  // QUERY parameter that a /veritix/start-flow/v1/<token> url does not have.
+  // It returned "", axsIndexEvent() gave up at its guard, and every Veritix
+  // event was tiered by guesswork instead of by its venue's seating map.
+  const SF = "https://unifiedapicommerce-us.axs.com/veritix/start-flow/v1/" + RAW;
+  check("start-flow is read with the Veritix token",
+    /axsIndexEvent\(axsVeritixToken\(url\)/.test(bg));
+  check("which the onsale reader cannot produce from that url",
+    eval("(" + down(extractFn(bg, "axsOnsaleToken")) + ")")(SF) === "");
+  // It has to be the SAME id the seats are stored under, or the venue lands on
+  // a game nothing else writes to.
+  check("and it matches the inventory key", tokenOf(SF) === tokenOf(SEARCH_URL),
+    tokenOf(SF) + " vs " + tokenOf(SEARCH_URL));
+
+  out("");
+  out("--- found from the shop page too ---");
+  // The bug a team hit on 2026-11-30, with nothing wrong in their logs. AXS
+  // routes shop.axs.com -> tix.axs.com. Seats are keyed on the Veritix token,
+  // which only ever appears in a tix.axs.com PATH, so a dashboard opened while
+  // the tab was still on shop.axs.com looked up a key nothing had written and
+  // showed an empty event. The capture had worked perfectly.
+  const PAGE_ID = "9198673398779218";
+  await ctx.saveAxsVeritixSeats(TOKEN, SEARCH, 1, "axs", INFO, PAGE_ID);
+  check("the page id is stored beside the seats",
+    stored["axs:" + TOKEN].axsPageId === PAGE_ID,
+    String(stored["axs:" + TOKEN].axsPageId));
+  check("and it is carried from the page",
+    /axsPageId: isAxs \? axsPageEventId\(\)/.test(inj));
+  check("relayed by the content script",
+    /axsPageId: event\.data\.axsPageId/.test(
+      fs.readFileSync(EXT + "content.js", "utf8")));
+  check("and threaded into the parser",
+    /saveAxsVeritixSeats\(token, body, tabId, site, eventInfo, axsPageId\)/.test(bg));
+
+  // The popup's fallback, exercised against the games it would really see.
+  check("the popup has the fallback at all", /games\[k\]\.axsPageId/.test(popup));
+  const findByPageId = (games, axsEventId) => Object.keys(games).find(
+    (k) => k.indexOf("axs:") === 0 && games[k] && games[k].axsPageId &&
+      String(games[k].axsPageId) === String(axsEventId));
+  check("the shop page resolves to the token key",
+    findByPageId(stored, PAGE_ID) === "axs:" + TOKEN,
+    String(findByPageId(stored, PAGE_ID)));
+  // It must not become a second way to match the WRONG event.
+  check("a different page id matches nothing",
+    findByPageId(stored, "1111111111111111") === undefined);
+  check("and a game with no page id is never matched by an empty one",
+    findByPageId({ "axs:other": { seats: {} } }, "") === undefined);
+
   out("--- wiring ---");
   check("the inventory family is captured", /"\/veritix\/inventory\/"/.test(inj));
   check("start-flow and pre-flow still are",

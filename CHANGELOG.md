@@ -4,6 +4,45 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## November 30, 2026 — v3.10.1
+
+### AXS: Captured, Stored, And Invisible
+
+Reported as "AXS general admission only works once you sign in". It had nothing to do with signing in — the reporter happened to be on one page and their team on another.
+
+AXS routes **shop.axs.com → tix.axs.com**. Veritix seats are keyed on the opaque token from the API url, and that token only ever appears in a **tix.axs.com path**. The shop page carries `e=<numeric id>` and no token at all, so a dashboard opened while the tab was still on shop.axs.com looked up a key nothing had ever written:
+
+```
+shop.axs.com -> eventId=9198673398779218  tokenId=null
+tix.axs.com  -> eventId=9198673398779218  tokenId=ywUNgAAAACD0vWFAAAAAADBvwDD…
+seats stored under: axs:ywUNgAAAACD0vWFAAAAAADBvwDD…
+```
+
+An empty event, a capture that had worked perfectly, and logs with nothing wrong in them — indistinguishable from capturing nothing, which is how it was reported. Signing in only ever helped because it completed the redirect onto the page that happens to carry the token.
+
+**The page's own `e=` id now travels with the capture** and is stored beside the seats, so the dashboard resolves the event from either url. It follows the `amEventId` convention already used for Account Manager, whose ISM urls name no event either: injected.js → content.js → the worker → the game → the popup's lookup. No new mechanism.
+
+The fallback matches only on a page id that was actually stored. Without that, an empty id would match every AXS game that has none — unreachable from the one caller, which guards it, but a finder that is only correct because of where it is called from is a trap for whoever moves it.
+
+### AXS: Every Veritix Event Was Tiered By Guesswork
+
+Found in a log that was otherwise a complete success:
+
+```
+[AXS] Event info: name=The Truman - Select date=? venue=?
+[tiers] No venue on this event — using the section heuristic
+```
+
+The venue was empty while `start-flow` was carrying `onsaleInformation.venues[0].name = "The Truman"` the whole time.
+
+The dispatch read the token with `axsOnsaleToken()`, which looks for an `onsaleId` QUERY parameter — which the marketplace urls have and `/veritix/start-flow/v1/<token>` does not. It returned `""`, `axsIndexEvent()` gave up at its own guard, and the venue was discarded on every Veritix event.
+
+That is not cosmetic: the venue name is the key `VenueTiers.tierFor()` looks a seating map up under, so every seat on every Veritix event was being tiered by the section heuristic instead of by the venue's real map — quietly, and with no error anywhere. It reads with the Veritix token now, and the suite pins that the id matches the one the seats are stored under, so the venue cannot land on a game nothing else writes to.
+
+54 suites.
+
+---
+
 ## November 20, 2026 — v3.10.0
 
 ### Starlight Theatre
