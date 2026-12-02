@@ -4,6 +4,34 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 2, 2026 — v3.11.0
+
+### Ticketmaster: VIP Packages Are Left Out
+
+They are non-transferable, so they are not inventory anyone trading tickets can act on — the same reason parking has always been excluded. A minor rather than a patch because seats that used to appear will now be missing, and the version number should say so without anyone having to read this.
+
+**There is no transferability flag in the facets payload.** The offer's own name is the only place it is stated, so that is what is matched — `\bVIP\b`, and nothing else.
+
+`Platinum`, `Premium`, `Suite` and `Hospitality` are deliberately NOT matched. Those names are also used for ordinary premium seats that do transfer, and dropping real inventory is the worse of the two errors. `tm-vip-check` pins that each is kept, alongside the real names from live events: `Standard Admission`, `Amex Reserved Tickets®`, `2 for 1 Tickets Offer`. `VIPER Pit` is kept too — the pattern is a word boundary, not a substring.
+
+**Two ways this could have lost real seats, both closed:**
+
+- A facet can carry several offers. A listing is dropped only when EVERY offer on it is VIP; one that also sells an ordinary offer still has transferable seats behind it.
+- On a mixed facet the VIP offer must not set the price. These are all-in figures and the dearest wins, so a $500 VIP offer beside a $100 standard one would have priced that standard seat at $500. VIP offers are excluded from the price candidates.
+
+**Nothing is dropped silently.** Each scan reports what went and why, and then every offer name on the event:
+
+```
+[background] Ticketmaster: 2 VIP listing(s) excluded, 40 ticket(s) where a count
+  was published — offers named: VIP Package
+[background] Ticketmaster offer names (3 distinct): Standard Admission×2,
+  VIP Package×1, VIP Hot Seat×1
+```
+
+The second line is the one to read when a package is NOT caught. One narrow pattern will miss a VIP offer named something else, and that line says exactly what the matcher had to work with — so a miss shows up as itself instead of quietly staying in the results. 55 suites.
+
+---
+
 ## November 30, 2026 — v3.10.1
 
 ### AXS: Captured, Stored, And Invisible

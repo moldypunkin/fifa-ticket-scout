@@ -38,6 +38,7 @@ passed while the extension misbehaved.
 | `evenue-parse-check` | Evenue's positional rows, mapped by header name |
 | `evenue-schools-check` | every Evenue school end to end, each against its own captured payload — Paciolan builds differ per school, so this is what stops a fix for one denting another |
 | `tm-audit-check` | Ticketmaster price resolution and the cheapest-seat audit |
+| `tm-vip-check` | Ticketmaster VIP packages, left out because they are non-transferable: that the match is narrow enough to spare Platinum, Premium, Suite and Hospitality, that a facet selling both VIP and ordinary offers keeps its seats and is not priced off the VIP one, and that every exclusion is named in the log |
 | `tm-unplaced-facets-check` | resale listings that publish a section and a count but no seat places — 867 of them on one event, dropped in silence until this; and that a GA section's count is stored whole rather than clamped to 200 |
 | `onlocation-check` | On Location, the one source read from page state rather than the network: that Seatics' double-indexed sections are deduped to one row per listing, that the level comes from the prefixed alias, and that an all-in price which never beats the base is reported as unconfirmed |
 | `seat-counts-check` | one stored record standing for many tickets: that the count expands faithfully into distinct rows, that a nonsensical count reads as one ticket, and that the dashboard and the CSV both expand before counting anything |

@@ -1529,6 +1529,26 @@ function buildOfferPriceMap(facetsData) {
   return map;
 }
 
+// A non-transferable VIP or hospitality package, as far as the feed says so.
+//
+// There is no transferability flag in the facets payload — the offer's own
+// name is the only place it is stated, and on a live event those read
+// "Standard Admission", "Amex Reserved Tickets®", "2 for 1 Tickets Offer".
+//
+// Deliberately narrow: \bVIP\b and nothing else. "Platinum", "Suite",
+// "Premium" and "Hospitality" are NOT matched, because those names are also
+// used for ordinary premium seats that do transfer, and dropping real
+// inventory is the worse error of the two. Every distinct offer name on an
+// event is logged each scan, so a package this misses shows up as itself
+// rather than disappearing into a silent miss.
+const TM_VIP_NAME = /\bVIP\b/i;
+
+function tmOfferIsVip(offer) {
+  if (!offer) return false;
+  const text = `${offer.name || ""} ${offer.description || ""}`;
+  return TM_VIP_NAME.test(text);
+}
+
 // Save Ticketmaster seat data from facets
 async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo) {
   if (!facetsData || !Array.isArray(facetsData.facets)) return;
@@ -1598,6 +1618,10 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
   // the dashboard read "200 available" there was no way to tell a section
   // holding exactly 200 from one holding 1,500.
   const unplacedCounts = [];
+  // VIP listings left out, and why — never a silent drop.
+  let vipFacets = 0;
+  let vipCounted = 0;
+  const vipNames = new Set();
   try {
     for (const facet of facetsData.facets) {
       if (facet.available === false) continue;
@@ -1612,7 +1636,33 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
       // below counts how often they disagree — on a live event it never fired,
       // so this rarely changes the number.
       const offerIds = Array.isArray(facet.offers) ? facet.offers : [];
-      const offerCandidates = offerIds
+
+      // Non-transferable VIP packages are not inventory anyone here can buy
+      // and resell, so they are left out — the same treatment parking gets.
+      //
+      // Only when EVERY offer on the facet is VIP. A facet can carry several,
+      // and one that also sells an ordinary offer still has transferable
+      // seats behind it; dropping those would lose real inventory to a naming
+      // coincidence.
+      const facetOffers = offerIds.map((id) => offerById[id]).filter(Boolean);
+      if (facetOffers.length && facetOffers.every(tmOfferIsVip)) {
+        vipFacets++;
+        const published = Number(facet.count);
+        if (isFinite(published) && published > 0) vipCounted += published;
+        for (const o of facetOffers) {
+          const n = String(o.name || o.description || "").trim();
+          if (n) vipNames.add(n);
+        }
+        continue;
+      }
+
+      // On a MIXED facet the VIP offer must not set the price either. These
+      // are all-in figures and the dearest wins, so a $500 VIP offer sitting
+      // beside a $100 standard one would price the standard seat at $500.
+      const pricedOfferIds = facetOffers.length
+        ? offerIds.filter((id) => !tmOfferIsVip(offerById[id]))
+        : offerIds;
+      const offerCandidates = (pricedOfferIds.length ? pricedOfferIds : offerIds)
         .map((id) => offerPrices[id])
         .filter((n) => typeof n === "number" && isFinite(n) && n > 0);
       if (offerCandidates.length > 1) {
@@ -1872,6 +1922,27 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
 
   bgLog(`[background] Ticketmaster: ${total} seats parsed` +
     (missingPrice ? `, ${missingPrice} facets had no resolvable price` : ""));
+
+  if (vipFacets) {
+    bgLog(`[background] Ticketmaster: ${vipFacets} VIP listing(s) excluded` +
+      (vipCounted ? `, ${vipCounted} ticket(s) where a count was published` : "") +
+      ` — offers named: ${[...vipNames].slice(0, 8).join(", ")}`);
+  }
+  // Every distinct offer name on the event, with how many offers carry it.
+  // This is the line to read when a VIP package was NOT excluded: the matcher
+  // is one narrow pattern, and this says what it had to work with.
+  try {
+    const nameCounts = {};
+    for (const id of Object.keys(offerById)) {
+      const o = offerById[id] || {};
+      const n = String(o.name || o.description || "").trim() || "(unnamed)";
+      nameCounts[n] = (nameCounts[n] || 0) + 1;
+    }
+    const named = Object.keys(nameCounts).sort((a, b) => nameCounts[b] - nameCounts[a]);
+    bgLog(`[background] Ticketmaster offer names (${named.length} distinct): ` +
+      named.slice(0, 15).map((n) => `${n}×${nameCounts[n]}`).join(", ") +
+      (named.length > 15 ? `, +${named.length - 15} more` : ""));
+  } catch (e) { /* diagnostics must never break a scan */ }
 
   const kept = {};
   let shed = 0;
