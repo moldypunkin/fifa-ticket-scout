@@ -782,7 +782,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.type === "API_RESPONSE") {
     processApiResponse(message.url, message.body, tabId, message.eventInfo,
-      message.amEventId, message.axsPageId);
+      message.amEventId, message.axsPageId,
+      // The TAB's url, not the frame's: the popup matches the slug against
+      // the url in the address bar, so both sides have to read the same
+      // thing. sender.url would be an iframe's path if the seat map ever
+      // moved into one, which would store a slug nothing looks up.
+      sender?.tab?.url || sender?.url);
   }
   if (message.type === "CLEAR_DATA") {
     chrome.storage.session.remove("scannedGames");
@@ -921,7 +926,7 @@ function startTicketmasterScan(eventId, tabId, force) {
   }
 }
 
-async function processApiResponse(url, body, tabId, eventInfo, amEventId, axsPageId) {
+async function processApiResponse(url, body, tabId, eventInfo, amEventId, axsPageId, pageUrl) {
   if (!body) return;
 
   const site = siteFromUrl(url);
@@ -1174,11 +1179,15 @@ async function processApiResponse(url, body, tabId, eventInfo, amEventId, axsPag
       // of its url.
       if (!syosKeyLogged[`${site}:${eventId}`]) {
         syosKeyLogged[`${site}:${eventId}`] = true;
-        bgLog(`[background] SYOS: storing under ${site}:${eventId} — the page url ` +
-          `must end in ${eventId} or the dashboard will not find these seats`);
+        const slug = syosPageSlug(pageUrl);
+        bgLog(`[background] SYOS: storing under ${site}:${eventId}` +
+          (slug ? ` — the dashboard finds these seats by that number in the ` +
+                  `url, or by the page slug "${slug}" when the url has none`
+                : ` — the page url must end in ${eventId} or the dashboard will ` +
+                  `not find these seats`));
       }
       await enforceGameLimit(`${site}:${eventId}`);
-      await saveSyosSeats(eventId, body, tabId, site, eventInfo, url);
+      await saveSyosSeats(eventId, body, tabId, site, eventInfo, url, pageUrl);
     }
   }
 
@@ -3286,6 +3295,26 @@ const SYOS_VENUE_NAMES = {
   starlight: "Starlight Theatre",
 };
 
+// "https://tickets.kcstarlight.com/russell-dickerson?z=0" -> "russell-dickerson"
+//
+// Why this exists: not every Tessitura url carries the performance number.
+// /gruffalo/5426 does; /russell-dickerson never does — you pick a date, the
+// seat map loads, and the url stays as it is. SYOS still keys its seats on the
+// performanceId it reports (5657 on that page), so the seats were captured,
+// stored, and invisible to a popup that looks up the number in the address bar.
+//
+// The last NON-numeric segment, so Ruth Eckerd's all-numeric "/33733/33816"
+// yields nothing rather than a digit string masquerading as a slug.
+function syosPageSlug(pageUrl) {
+  try {
+    const path = new URL(String(pageUrl || "")).pathname.replace(/\/+$/, "");
+    const segs = path.split("/").filter((seg) => seg && !/^\d+$/.test(seg));
+    return segs.length ? segs[segs.length - 1].toLowerCase() : "";
+  } catch (e) {
+    return "";
+  }
+}
+
 // --- Ruth Eckerd Hall / Tessitura SYOS -----------------------------------
 // Confirmed on performance 33816 (secure.rutheckerdhall.com/33733/33816):
 // GetSeatList returned 728 seats for screen 7 alone.
@@ -3344,17 +3373,102 @@ function syosIndexInit(eventId, body) {
     .filter((x) => x && x.IsAvailable !== false)
     .map((x) => ({ id: x.ScreenId, name: String(x.ScreenDescription || "") }));
   const prev = syosEvents[eventId] || {};
+  const hit = syosPerformanceDate(body);
   syosEvents[eventId] = {
     zonePrice: Object.assign({}, prev.zonePrice, prices),
     screens: screens.length ? screens : prev.screens || [],
     facilityId: (body && body.FacilityId) || prev.facilityId || null,
+    date: (hit && hit.date) || prev.date || null,
     seenScreens: prev.seenScreens || new Set(),
   };
+  if (hit) {
+    bgLog(`[background] SYOS: performance date ${hit.date} read from ` +
+      `${hit.key}=${JSON.stringify(hit.raw)} — if that is the wrong date, ` +
+      `this is the field that picked it`);
+  } else {
+    // The page has no JSON-LD, so with no date in here the event has none at
+    // all. Print the keys rather than leaving the next person guessing.
+    bgLog(`[background] SYOS: no performance date in GetInitData — keys were: ` +
+      Object.keys(body || {}).join(","));
+  }
   const preview = Object.keys(prices).sort()
     .map((z) => `${z}=$${prices[z].toFixed(2)}`).join(" ");
   bgLog(`[background] SYOS: ${eventId} ${Object.keys(prices).length} price zone(s) ` +
     `[${preview}], ${screens.length} screen(s) on sale: ` +
     screens.map((x) => `${x.id} ${x.name}`).join(", "));
+}
+
+
+// The performance date, out of GetInitData.
+//
+// Starlight renders no JSON-LD, so event-info.js falls back to document.title
+// — which gives the name and nothing else. Russell Dickerson stored as
+// "name=Russell Dickerson date=? venue=?", and the venue only filled in
+// because SYOS_VENUE_NAMES has a fallback. The date had no source at all.
+//
+// The field name is NOT known: the capture log truncates GetInitData's keys at
+// eight and the date is past the cut. So this looks for it rather than naming
+// it, and says in the log which key it used — a guess that announces itself
+// can be checked, where a silently wrong date cannot.
+//
+// Ranked, because Tessitura ships several dates and only one is the
+// performance: a key mentioning the performance wins, then a start date, then
+// a bare date. The excluded list is the dangerous part — an on-sale or
+// print-by date parses just as well and would be confidently wrong.
+const SYOS_DATE_SKIP = /sale|expir|modif|creat|updat|print|cutoff|deadline|refund|exchange|now|today|current/i;
+
+function syosDateValue(raw) {
+  if (typeof raw === "number" && raw > 1e11) return new Date(raw);
+  if (typeof raw !== "string" || !raw) return null;
+  // Tessitura speaks .NET as well as ISO: "/Date(1796411176000)/".
+  const net = raw.match(/\/Date\((-?\d+)/);
+  if (net) return new Date(Number(net[1]));
+  if (!/^\d{4}-\d{2}-\d{2}/.test(raw)) return null;
+  const d = new Date(raw);
+  return isFinite(d.getTime()) ? d : null;
+}
+
+// "2026-12-04T19:30:00" -> "04-12-2026 - 19:30", the shape every other
+// adapter stores and the popup renders. Read as LOCAL time deliberately:
+// Tessitura sends the venue's wall clock with no zone, and shifting it by the
+// viewer's offset would move a 7:30pm show to the previous day for anyone west
+// of the venue.
+function syosFormatDate(raw) {
+  const d = syosDateValue(raw);
+  if (!d || !isFinite(d.getTime())) return null;
+  const pad = (n) => String(n).padStart(2, "0");
+  const ymd = typeof raw === "string" && /^\d{4}-\d{2}-\d{2}/.test(raw)
+    ? raw.slice(0, 10).split("-")
+    : [String(d.getFullYear()), pad(d.getMonth() + 1), pad(d.getDate())];
+  const hm = typeof raw === "string" && /T(\d{2}):(\d{2})/.test(raw)
+    ? raw.match(/T(\d{2}):(\d{2})/).slice(1, 3)
+    : [pad(d.getHours()), pad(d.getMinutes())];
+  const time = hm[0] === "00" && hm[1] === "00" ? "" : ` - ${hm[0]}:${hm[1]}`;
+  return `${ymd[2]}-${ymd[1]}-${ymd[0]}${time}`;
+}
+
+function syosPerformanceDate(body) {
+  if (!body || typeof body !== "object") return null;
+  const found = [];
+  const look = (obj, path, depth) => {
+    if (!obj || typeof obj !== "object" || depth > 2) return;
+    for (const k of Object.keys(obj)) {
+      const v = obj[k];
+      if (v && typeof v === "object") {
+        if (!Array.isArray(v)) look(v, path + k + ".", depth + 1);
+        continue;
+      }
+      if (!/date|time/i.test(k) || SYOS_DATE_SKIP.test(k)) continue;
+      const formatted = syosFormatDate(v);
+      if (!formatted) continue;
+      const rank = /perf/i.test(k) ? 0 : /start|begin/i.test(k) ? 1 : 2;
+      found.push({ key: path + k, raw: v, date: formatted, rank });
+    }
+  };
+  look(body, "", 0);
+  if (!found.length) return null;
+  found.sort((a, b) => a.rank - b.rank);
+  return found[0];
 }
 
 // "Available" and nothing else. Tessitura ships a 46-row hold-code table and
@@ -3365,7 +3479,7 @@ function syosIsAvailable(seat) {
   return desc === "available";
 }
 
-async function saveSyosSeats(eventId, body, tabId, site, eventInfo, url) {
+async function saveSyosSeats(eventId, body, tabId, site, eventInfo, url, pageUrl) {
   if (!body || !Array.isArray(body.seats)) return;
 
   const gameKey = `${site}:${eventId}`;
@@ -3373,11 +3487,26 @@ async function saveSyosSeats(eventId, body, tabId, site, eventInfo, url) {
   const games = data.games || {};
   if (!games[gameKey]) games[gameKey] = emptyGame();
 
+  // Which page these seats were captured on. The popup matches on it when the
+  // url carries no performance number — see syosPageSlug(). Stamped with the
+  // time because one production slug can sell several performances: two dates
+  // of /russell-dickerson are two keys with the same slug, and the newest
+  // capture is the one the open tab is showing.
+  const pageSlug = syosPageSlug(pageUrl);
+  if (pageSlug) {
+    games[gameKey].pageSlug = pageSlug;
+    games[gameKey].pageSlugAt = Date.now();
+  }
+
   if (eventInfo && eventInfo.name) {
     const prev = games[gameKey].match || {};
     games[gameKey].match = {
       name: eventInfo.name,
-      date: eventInfo.date || prev.date || null,
+      // The page's own reading first, then the payload's. Starlight renders
+      // no JSON-LD at all, so without the fallback the date stays empty
+      // however many screens are captured.
+      date: eventInfo.date || prev.date ||
+        ((syosEvents[eventId] && syosEvents[eventId].date) || null),
       venue: eventInfo.venue || prev.venue || SYOS_VENUE_NAMES[site] || null,
       currency: "USD",
       performanceId: eventId,

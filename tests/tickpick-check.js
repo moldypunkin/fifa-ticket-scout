@@ -59,7 +59,9 @@ check("discovery not armed for tickpick", !/DISCOVERY_SITE = isTickPick/.test(in
 check("tickpick captured via MATCH_PATTERNS", /\["\/listings\/internal\/event-v2\/"\]/.test(inj));
 check("tickpick parser present", /function saveTickPickSeats/.test(bg));
 check("parking excluded", /function tickPickIsParking/.test(bg));
-check("TP tags registered", /"\[TP\]"/.test(inj) && /"\[TP-PROBE\]"/.test(inj));
+// The relay list is built from SITE_LOG_TAGS now, so this checks the tag is
+// in that list rather than matching the old hand-written array's text.
+check("TP tags registered", /SITE_LOG_TAGS = \[[^\]]*"TP"/.test(inj));
 check("evenue still captured", /"\/pac-api\/"/.test(inj));
 check("evenue parser intact", /function saveEvenueSeats/.test(bg));
 check("stubhub parser intact", /function saveStubHubSeats/.test(bg));

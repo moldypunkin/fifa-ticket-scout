@@ -343,16 +343,36 @@ function loadData() {
     // starlight-adapter.js; the two must stay in step or the adapter captures
     // a page the popup cannot show. The id is taken from the PATH, which keeps
     // the digit-laden queueittoken out of the key by construction.
+    // "Russell Dickerson" -> "russell-dickerson", to compare an event name
+    // against a url path segment. Deliberately the same shape as
+    // syosPageSlug()'s output in background.js: lowercase, and runs of
+    // anything that is not a letter or digit become one hyphen.
+    const slugify = (name) => String(name || "").toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
     const isStarlightSite = /kcstarlight\.com/.test(url);
     let starEventId = null;
+    let starSlug = null;
     if (isStarlightSite) {
       try {
-        const segs = new URL(url).pathname.replace(/\/+$/, "").split("/")
-          .filter((s) => /^\d{2,}$/.test(s));
-        starEventId = segs.length ? segs[segs.length - 1] : null;
-      } catch (e) { starEventId = null; }
+        const path = new URL(url).pathname.replace(/\/+$/, "");
+        starEventId = (() => {
+          const nums = path.split("/").filter((s) => /^\d{2,}$/.test(s));
+          return nums.length ? nums[nums.length - 1] : null;
+        })();
+        // The production slug, for the urls that never carry a performance
+        // number. Mirrors syosPageSlug() in background.js, which stamps it on
+        // the game beside the seats: the last NON-numeric segment, lowercased.
+        const words = path.split("/").filter((s) => s && !/^\d+$/.test(s));
+        starSlug = words.length ? words[words.length - 1].toLowerCase() : null;
+      } catch (e) { starEventId = null; starSlug = null; }
     }
-    const isStarlightEvent = !!starEventId;
+    // A slug-only url is still a Starlight event page. /russell-dickerson
+    // loads its seat map once a date is chosen and never grows a number, so
+    // with only the number counting here the popup fell past every branch to
+    // "show the first cached game" — another venue's seats under Starlight's
+    // own branding, which is worse than an empty state.
+    const isStarlightEvent = !!starEventId || !!starSlug;
 
     const isVividSeatsSite = /vividseats\.com/.test(url);
     const vsEventMatch = isVividSeatsSite && (url.match(/\/production[s]?\/(\d+)/i)
@@ -457,9 +477,41 @@ function loadData() {
       } else if (gotEventId) {
         const gotKey = `gotickets:${gotEventId}`;
         if (games[gotKey]) activeKey = gotKey;
-      } else if (starEventId) {
-        const starKey = `starlight:${starEventId}`;
-        if (games[starKey]) activeKey = starKey;
+      } else if (starEventId || starSlug) {
+        const starKey = starEventId ? `starlight:${starEventId}` : null;
+        if (starKey && games[starKey]) activeKey = starKey;
+        else if (starSlug) {
+          // SYOS keys its seats on the performanceId the API reports, and
+          // /russell-dickerson has no number to look up — the seats were
+          // captured, stored under starlight:5657, and the dashboard came up
+          // empty with nothing logged as wrong. The same failure AXS had on
+          // shop.axs.com, and the same remedy: the parser records which page
+          // it captured on, and the popup matches on that.
+          //
+          // Newest first: one production slug can sell several performances,
+          // and the capture the open tab produced is the most recent one.
+          const starKeys = Object.keys(games)
+            .filter((k) => k.indexOf("starlight:") === 0 && games[k]);
+          const bySlug = starKeys
+            .filter((k) => String(games[k].pageSlug || "") === starSlug)
+            .sort((a, b) => (games[b].pageSlugAt || 0) - (games[a].pageSlugAt || 0));
+          if (bySlug.length) activeKey = bySlug[0];
+          else {
+            // Nothing stamped with this slug. The event NAME is a second way
+            // in and needs no stored field at all: "Russell Dickerson"
+            // slugifies to the "russell-dickerson" already in the url.
+            //
+            // Which matters for more than tidiness. Seats captured before
+            // pageSlug existed carry no slug, so they would stay orphaned
+            // until the seat map was opened a second time — 715 of them, in
+            // the capture that found this bug. This makes them findable now.
+            const byName = starKeys.filter((k) => {
+              const name = games[k].match && games[k].match.name;
+              return !!name && slugify(name) === starSlug;
+            });
+            if (byName.length) activeKey = byName[0];
+          }
+        }
       } else if (olEventId) {
         const olKey = `onlocation:${olEventId}`;
         if (games[olKey]) activeKey = olKey;

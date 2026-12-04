@@ -88,7 +88,9 @@ check("the discovery-only capture block is gone", !/if \(isTicketsForLess\) retu
 check("tickets endpoint matched", /isTicketsForLess[\s\S]{0,400}\["\/api\/tickets\/"\]/.test(inj));
 check("the site chain has a TicketsForLess branch", /\} else if \(isTicketsForLess\) \{/.test(inj));
 check("event info wired", /isTicketsForLess \? window\.__ticketsforlessAdapter/.test(inj));
-check("its logs reach Download logs", /"\[TFL\]", "\[TFL-PROBE\]"/.test(inj));
+// The relay list is built from SITE_LOG_TAGS now, so this checks the tag is
+// in that list rather than matching the old hand-written array's text.
+check("its logs reach Download logs", /SITE_LOG_TAGS = \[[^\]]*"TFL"/.test(inj));
 
 out("");
 out("--- what the popup claims matches what exists ---");

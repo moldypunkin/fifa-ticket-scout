@@ -110,7 +110,9 @@ check("the SYOS directory is matched", /isRuthEckerd[\s\S]{0,600}\?\s*\["\/api\/
 check("probe not armed for Ruth Eckerd", !/DISCOVERY_SITE = isRuthEckerd/.test(inj));
 check("the site chain has a branch", /\} else if \(isRuthEckerd\) \{/.test(inj));
 check("event info wired", /isRuthEckerd \? window\.__rutheckerdAdapter/.test(inj));
-check("its logs reach Download logs", /"\[REH\]", "\[REH-PROBE\]"/.test(inj));
+// The relay list is built from SITE_LOG_TAGS now, so this checks the tag is
+// in that list rather than matching the old hand-written array's text.
+check("its logs reach Download logs", /SITE_LOG_TAGS = \[[^\]]*"REH"/.test(inj));
 // The gate is a site SET now that a second Tessitura venue shares the
 // parser, but it must still require the syos path rather than matching
 // every request the site makes.

@@ -63,7 +63,9 @@ check("captures the seat-availability path", /"\/pac-api\/"/.test(inj));
 check("discovery not armed for evenue", !/DISCOVERY_SITE = isEvenue/.test(inj), (inj.match(/const DISCOVERY_SITE = .*/) || [""])[0]);
 check("background parses evenue", /function saveEvenueSeats/.test(bg));
 check("columns mapped by name", /function evenueColumnIndex/.test(bg));
-check("EV tags registered for the log relay", /"\[EV\]"/.test(inj));
+// The relay list is built from SITE_LOG_TAGS now, so this checks the tag is
+// in that list rather than matching the old hand-written array's text.
+check("EV tags registered for the log relay", /SITE_LOG_TAGS = \[[^\]]*"EV"/.test(inj));
 out("\n--- large non-JSON is now named, not just counted ---");
 const logged = [];
 const setupProbe = require("./probe-env");

@@ -4,6 +4,53 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 4, 2026 — v3.11.1
+
+### Starlight: Seats That Were Captured, Stored And Invisible
+
+Some Starlight productions have no performance number in their url. `/gruffalo/5426` has one; `/russell-dickerson` never does — you choose a date, the seat map loads, and the url does not change. SYOS still keys its seats on the `performanceId` it reports, so a live capture of that page stored 715 seats under `starlight:5657` while the dashboard, which looks up the number in the address bar, found nothing. Captured, stored, and invisible, with nothing logged as wrong. The same shape as the AXS shop-page bug in v3.10.1.
+
+**The page was never the problem.** It serves `/api/syos/` normally — `GetInitData` with 7 price zones ($56.25–$337.75) and 10 screens, `GetSeatList` with 715 of 777 seats available on one screen. The seat map is simply not fetched until a date is chosen and a price point opened, so three earlier captures of that url read as "not SYOS" purely because nobody had clicked that far. A DOM price scanner built on that wrong conclusion has been removed, along with the comment asserting it.
+
+**Two ways in, so the lookup does not depend on one field.** The worker stamps the page's slug beside the seats, taken from the TAB's url rather than the frame's so both sides read the same string; the popup matches on it, newest first, because one production slug can sell several performances. And where no slug is stamped, the stored event name is slugified instead — `Russell Dickerson` against `russell-dickerson`. That second path needs no stored field, which is what makes seats captured BEFORE this release findable rather than orphaned until the map is opened again.
+
+A url with no number is also a recognised event page now. Previously it matched no branch and fell through to "show the first cached game" — another venue's seats under Starlight's branding, which is worse than an empty state.
+
+### The Capture Summary Accused A Pattern That Was Working
+
+```
+[STAR] capture: 22 responses seen, 1 matched ["/api/syos/"], 0 parsed as JSON,
+       0 not JSON, 0 sent to the service worker
+[STAR] matched but nothing was sent — the response was not JSON, so the
+       endpoint pattern is catching the wrong request.
+```
+
+Fifteen seconds earlier the same log said `captured /api/syos/GetInitData`. Both cannot be true. XHR responses were counted inside `send()`, so a request that had merely been ISSUED counted as matched, while the parse and the parsed/sent counters run on the `load` event — and `GetSeatList` is slow enough to land in that gap. The fetch hook never had the bug because it counts after the response resolves.
+
+Counting now happens when the response arrives. `error`, `abort` and `timeout` count as seen but NOT matched, because "matched" has to mean what the summary says it means. The accusation still fires when a matched response genuinely is not JSON — a pattern catching an HTML queue page is a real fault that looks identical from outside. One response also produces exactly one capture now, however many times the event fires; a page can dispatch a synthetic `load` on its own XHR.
+
+`capture-count-check` drives the real hooks rather than reading the source: it issues requests, leaves one unanswered, fires the summary and reads what it says.
+
+### SYOS: The Performance Date
+
+Starlight renders no JSON-LD, so `event-info.js` falls back to `document.title` and gets the name alone — `name=Russell Dickerson date=? venue=?`. The venue filled in only because `SYOS_VENUE_NAMES` has a fallback; the date had no source at all.
+
+It comes out of `GetInitData` now. **The field name is not confirmed** — the capture log truncates that payload's keys at eight and the date is past the cut — so the reader searches for it and states what it chose:
+
+```
+[background] SYOS: performance date 04-12-2026 - 19:30 read from
+  PerformanceDateTime="2026-12-04T19:30:00" — if that is the wrong date,
+  this is the field that picked it
+```
+
+and when there is none, prints the whole key list rather than leaving the next person to guess again. A guess that announces itself can be corrected from a log.
+
+Tessitura ships several dates per payload and only one is the performance, so `OnSaleDate`, `ExpirationDate`, `ModifiedDate`, `PrintByDate` and `RefundCutoffDate` are excluded — they parse perfectly and would read as confidently correct on the dashboard. A key naming the performance outranks a start date, which outranks a bare one. The printed time is taken from the string as written, with no timezone conversion: Tessitura sends the venue's wall clock with no zone, and converting it would move a 7:30pm show to the previous day for anyone west of the venue.
+
+The parser is shared, so Ruth Eckerd gets the same fallback. Its pages may already supply a date, and the page's own reading still wins where there is one.
+
+---
+
 ## December 2, 2026 — v3.11.0
 
 ### Ticketmaster: VIP Packages Are Left Out

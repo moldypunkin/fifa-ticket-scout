@@ -99,7 +99,9 @@ check("\"/listings\" does not already cover the attribute table",
   "/rest/listing-attributes".indexOf("/listings") === -1);
 check("the site chain has a GoTickets branch", /\} else if \(isGoTickets\) \{/.test(inj));
 check("event info wired", /isGoTickets \? window\.__goticketsAdapter/.test(inj));
-check("its logs reach Download logs", /"\[GOT\]", "\[GOT-PROBE\]"/.test(inj));
+// The relay list is built from SITE_LOG_TAGS now, so this checks the tag is
+// in that list rather than matching the old hand-written array's text.
+check("its logs reach Download logs", /SITE_LOG_TAGS = \[[^\]]*"GOT"/.test(inj));
 check("the dispatch requires the listings path",
   /\\\/rest\\\/events\\\/\(\\d\+\)\\\/listings/.test(bg));
 

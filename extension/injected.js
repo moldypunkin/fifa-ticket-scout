@@ -1949,7 +1949,22 @@
   //      chatty enough to blow out the buffer in seconds.
   //   2. Guard re-entrancy. Our postMessage is observed by the listener below,
   //      and anything that logs while handling a message would loop forever.
-  const LOG_PREFIXES = ["[FIFA Ticket Scout]", "[FIFA]", "[TM]", "[SG]", "[SH]", "[EV]", "[TP]", "[AXS]", "[TP-PROBE]", "[EV-PROBE]", "[SH-PROBE]", "[SG-PROBE]", "[TM-PROBE]", "[AXS-PROBE]", "[GOT]", "[GOT-PROBE]", "[TFL]", "[TFL-PROBE]", "[REH]", "[REH-PROBE]"];
+  // One tag per adapter, and the probe variant of each is derived rather than
+  // written out — the hand-kept list had drifted four adapters behind. GT, VS,
+  // OL and STAR were all missing, so Gametime, Vivid Seats, On Location and
+  // Starlight logged to the page console and nothing reached Download Logs.
+  //
+  // That is the worst kind of gap: the diagnostic channel is the one thing
+  // used to tell "the adapter never ran" from "it ran and found nothing", and
+  // for those four it always looked like the former. A Starlight page that
+  // produced no lines at all was read as the extension not injecting.
+  //
+  // tests/log-relay-check.js fails if an adapter's tag is not in here.
+  const SITE_LOG_TAGS = ["TM", "SG", "SH", "EV", "TP", "AXS", "GOT", "TFL",
+    "REH", "GT", "VS", "OL", "STAR"];
+  const LOG_PREFIXES = ["[FIFA Ticket Scout]", "[FIFA]"].concat(
+    SITE_LOG_TAGS.map((t) => `[${t}]`),
+    SITE_LOG_TAGS.map((t) => `[${t}-PROBE]`));
   const originalLog = console.log;
   let relayingLog = false;
   console.log = function (...args) {
@@ -2167,7 +2182,37 @@
     }
 
     const xhrWillCapture = !!this._ftsUrl && shouldCapture(this._ftsUrl);
-    if (this._ftsUrl) countResponse(xhrWillCapture);
+
+    // Counted when the response ARRIVES, not here. This used to count inside
+    // send(), so a request still in flight when the 12s summary fired was
+    // reported as
+    //
+    //   1 matched, 0 parsed as JSON, 0 sent to the service worker
+    //   matched but nothing was sent — the response was not JSON, so the
+    //   endpoint pattern is catching the wrong request.
+    //
+    // which named a perfectly good pattern as the fault. Starlight's
+    // GetSeatList is slow enough to land in that gap, and the fetch hook never
+    // had the bug because it counts after the response resolves.
+    //
+    // error/abort/timeout count as seen but NOT matched: "matched" has to mean
+    // what the summary says it means — a matching response actually arrived.
+    // Shared by the counting below and the capture further down: one response
+    // must produce one count and one postMessage, however many times the
+    // event fires. A page can dispatch a synthetic `load` on its own XHR.
+    let xhrSettled = false;
+    const xhrSettle = () => (xhrSettled ? false : (xhrSettled = true));
+
+    if (this._ftsUrl) {
+      this.addEventListener("load", () => {
+        if (xhrSettle()) countResponse(xhrWillCapture);
+      });
+      for (const ev of ["error", "abort", "timeout"]) {
+        this.addEventListener(ev, () => {
+          if (xhrSettle()) countResponse(false);
+        });
+      }
+    }
 
     // GoTickets: the same request description as the fetch hook, for when the
     // page issues its listings call by XHR instead. Header names only.
@@ -2192,7 +2237,10 @@
         console.log("[FIFA Ticket Scout] Captured XHR headers");
       }
 
+      let xhrCaptured = false;
       this.addEventListener("load", function () {
+        if (xhrCaptured) return;
+        xhrCaptured = true;
         try {
           const body = JSON.parse(this.responseText);
           noteCapture(this._ftsUrl, body, true);
