@@ -520,6 +520,57 @@ const INFO = { name: "The Midland Theatre - Select", date: null, venue: "The Mid
   check("and a game with no page id is never matched by an empty one",
     findByPageId({ "axs:other": { seats: {} } }, "") === undefined);
 
+  out("--- the show's date, from start-flow ---");
+  // Verbatim from the Hot Wheels Stunt Show onsale, 2027-02-27.
+  const onsale = (events) => ({ onsaleInformation: { events,
+    venues: [{ name: "Pechanga Arena San Diego" }],
+    groups: [{ products: [{ description: "Hot Wheels Stunt Show Admissions" }] }] } });
+  const NOON = { eventID: 2122, date: "2027-02-27 12:00:00", endDate: "2027-02-27 15:00:00" };
+  const DT = "gymBMwAAAACqZJ82AwAAAABY";
+  const dateOf = (t) => vm.runInContext("axsEvents", ctx)[t].date;
+  ctx.axsIndexEvent(DT, onsale([NOON]));
+  check("date and showtime are read", dateOf(DT) === "27-02-2027 - 12:00", String(dateOf(DT)));
+  ctx.axsIndexEvent(DT + "2", onsale([NOON, { eventID: 2167, date: "2027-02-27 19:00:00" }]));
+  check("two events on one onsale give no date", dateOf(DT + "2") === null);
+  ctx.axsIndexEventInfo(DT + "3", { name: "x", localDate: "2027-03-01T18:00:00" });
+  ctx.axsIndexEvent(DT + "3", onsale([NOON]));
+  check("eventinfo's date still wins", dateOf(DT + "3") === "01-03-2027 - 18:00");
+
+  out("--- old events make room for a large show ---");
+  const mkGame = (n, at) => {
+    const s = {};
+    for (let i = 0; i < n; i++) s["k" + i] = 1;
+    return { seats: s, lastScanned: at };
+  };
+  const drop = (g, key, mg, ms) => ctx.gamesToDrop(g, key, mg, ms).sort().join();
+  check("the oldest go once the seat cap is passed",
+    drop({ a: mkGame(50, 1), b: mkGame(50, 2), c: mkGame(50, 3), me: mkGame(0) }, "me", 8, 100) === "a");
+  check("and once the event cap is", drop({ a: mkGame(1, 1), b: mkGame(1, 2), c: mkGame(1, 3), me: mkGame(0) },
+    "me", 3, 100) === "a");
+  check("the event being written is never dropped",
+    drop({ me: mkGame(500, 1), b: mkGame(50, 2) }, "me", 8, 100) === "");
+  // The reported case, on the free tier, through the real dispatch: the price
+  // payload stores the event first, and that used to skip the clean-up.
+  const realGet = ctx.chrome.storage.local.get;
+  ctx.chrome.storage.local.get = (k, cb) => {
+    const v = { games: stored, license: { level: 0 } };
+    if (typeof k === "function") k(v); else if (cb) cb(v);
+    return Promise.resolve(v);
+  };
+  const before = stored;
+  stored = {};
+  for (let i = 0; i < 19; i++) stored["axs:old" + i] = mkGame(4000, i + 1);
+  stored["axs:" + TOKEN] = { match: null, seats: {}, availability: null };
+  await ctx.enforceGameLimit("axs:" + TOKEN);
+  check("free tier: 19 stored arena shows are cut to the newest 5",
+    Object.keys(stored).length === 6 && !!stored["axs:old18"] && !!stored["axs:old14"] &&
+    !stored["axs:old13"] && !!stored["axs:" + TOKEN], Object.keys(stored).join());
+  stored = before;
+  ctx.chrome.storage.local.get = realGet;
+  const mf = JSON.parse(fs.readFileSync(EXT + "manifest.json", "utf8"));
+  check("unlimitedStorage is requested", mf.permissions.includes("unlimitedStorage"));
+  check("a refused save is logged", /could not save \$\{siteFromUrl/.test(bg));
+
   out("--- wiring ---");
   check("the inventory family is captured", /"\/veritix\/inventory\/"/.test(inj));
   check("start-flow and pre-flow still are",

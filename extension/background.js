@@ -877,7 +877,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       // the url in the address bar, so both sides have to read the same
       // thing. sender.url would be an iframe's path if the seat map ever
       // moved into one, which would store a slug nothing looks up.
-      sender?.tab?.url || sender?.url);
+      sender?.tab?.url || sender?.url).catch((e) => {
+      // Without this a refused save (storage full) was silent: the log showed
+      // thousands of seats read, and the event stayed empty.
+      bgLog(`[background] could not save ${siteFromUrl(message.url)} data: ` +
+        ((e && e.message) || e));
+    });
   }
   if (message.type === "CLEAR_DATA") {
     chrome.storage.session.remove("scannedGames");
@@ -4731,16 +4736,21 @@ function axsIndexEvent(token, body) {
   const products = groups.length && Array.isArray(groups[0].products) ? groups[0].products : [];
   const name = products.length && products[0].description ? String(products[0].description) : null;
   const venue = venues.length && venues[0].name ? String(venues[0].name) : null;
-  if (!name && !venue) return;
+  // "2027-02-27 12:00:00", the venue's own clock. Only when the onsale sells
+  // exactly one event: with several, nothing here says which one is on screen,
+  // and no date is better than another show's.
+  const events = Array.isArray(onsale.events) ? onsale.events : [];
+  const date = events.length === 1 && events[0] && events[0].date
+    ? isoToDisplayDate(String(events[0].date).replace(" ", "T")) : null;
+  if (!name && !venue && !date) return;
   const prev = axsEvents[token] || {};
-  // eventinfo is the better source and may already have run; never drop its
-  // date just because this payload has none.
+  // eventinfo is the better source and may already have run, so its date wins.
   axsEvents[token] = {
     name: name || prev.name || null,
     venue: venue || prev.venue || null,
-    date: prev.date || null,
+    date: prev.date || date || null,
   };
-  bgLog(`[background] AXS: event identity — name=${name || "?"} venue=${venue || "?"}`);
+  bgLog(`[background] AXS: event identity — name=${name || "?"} date=${date || "?"} venue=${venue || "?"}`);
 }
 
 // --- AXS Veritix inventory (tix.axs.com shop pages) ----------------------
@@ -5897,13 +5907,33 @@ async function autoScan(performanceId, productId, tabId, site) {
 // Licensed users kept every event they ever opened. Each capture rewrites the
 // whole `games` object, and one StubHub sweep produces a dozen or more
 // captures, so by roughly the thirteenth event the popup was serialising
-// megabytes of seat data on every response and froze. chrome.storage.local is
-// a 10MB quota without the `unlimitedStorage` permission, which this extension
-// does not request.
+// megabytes of seat data on every response and froze.
 //
 // Keep the most recently scanned events and drop the rest. Eight is far more
 // than anyone compares at once and keeps the payload small.
+//
+// Seats are capped as well as events, because eight arena shows are not eight
+// club shows: about 200 bytes a seat, so 20,000 is roughly 4MB. The event being
+// written is never dropped, whatever its size; `unlimitedStorage` is requested
+// so that one very large event cannot hit Chrome's 10MB limit by itself.
 const MAX_STORED_GAMES = 8;
+const MAX_OTHER_SEATS = 20000;
+
+// Which stored events to drop before writing gameKey: newest kept first, until
+// either cap is reached.
+function gamesToDrop(games, gameKey, maxGames, maxSeats) {
+  const ranked = Object.keys(games)
+    .filter((key) => key !== gameKey)
+    .sort((a, b) => ((games[b] && games[b].lastScanned) || 0) -
+      ((games[a] && games[a].lastScanned) || 0));
+  let seats = 0;
+  let full = false;
+  return ranked.filter((key, i) => {
+    seats += Object.keys((games[key] && games[key].seats) || {}).length;
+    if (i >= maxGames - 1 || seats > maxSeats) full = true;
+    return full;
+  });
+}
 
 async function enforceGameLimit(gameKey) {
   const data = await getStorage();
@@ -5911,29 +5941,22 @@ async function enforceGameLimit(gameKey) {
   const games = data.games || {};
   const existingKeys = Object.keys(games);
 
-  if (level < TIERS.PRO) {
+  if (level < TIERS.PRO && !existingKeys.includes(gameKey)) {
     // Free tier: one event at a time, as before.
-    if (existingKeys.length > 0 && !existingKeys.includes(gameKey)) {
-      await chrome.storage.local.set({ games: {} });
-    }
+    if (existingKeys.length > 0) await chrome.storage.local.set({ games: {} });
     return;
   }
 
-  if (existingKeys.length <= MAX_STORED_GAMES) return;
-
-  // The event being written always survives; the rest are ranked by when they
-  // were last scanned, oldest evicted first.
-  const ranked = existingKeys
-    .filter((key) => key !== gameKey)
-    .sort((a, b) => (games[b]?.lastScanned || 0) - (games[a]?.lastScanned || 0));
-  const keep = new Set([gameKey].concat(ranked.slice(0, MAX_STORED_GAMES - 1)));
-
-  const dropped = existingKeys.filter((key) => !keep.has(key));
+  // Free tier reaches here too when the event is already stored. It used to
+  // return instead, and AXS always is already stored: its price payload creates
+  // the event before its seats arrive. So nothing was ever dropped, 20 events
+  // piled up to 10MB, and an 8,000-seat show could not be saved.
+  const dropped = gamesToDrop(games, gameKey, MAX_STORED_GAMES, MAX_OTHER_SEATS);
   if (!dropped.length) return;
   dropped.forEach((key) => { delete games[key]; });
   await chrome.storage.local.set({ games });
   bgLog(`[background] evicted ${dropped.length} least-recently-scanned event(s) ` +
-    `to stay under ${MAX_STORED_GAMES}: ${dropped.join(", ")}`);
+    `to stay within ${MAX_STORED_GAMES} events and ${MAX_OTHER_SEATS} other seats: ${dropped.join(", ")}`);
 }
 
 function sendScanToTab(productId, performanceId, tabId, force) {

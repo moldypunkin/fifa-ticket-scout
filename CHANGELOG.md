@@ -4,6 +4,22 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 7, 2026 — v3.11.4
+
+### AXS: Large Shows Were Read And Never Saved
+
+Hot Wheels Stunt Show at Pechanga Arena logged "7948 seats" and then "no listings were captured". Chrome allows an extension 10MB and Ticket Scout was holding 20 events, 10.04MB in all, so the save was refused, and nothing reported it.
+
+**The clean-up never ran on AXS.** It only looked at events that were not stored yet, and AXS's price payload stores the event before its seats arrive. It now runs either way, and counts seats as well as events: the newest 8 events, and at most 20,000 seats besides the event being saved.
+
+**One very large event cannot hit the limit by itself** now that the `unlimitedStorage` permission is requested. A save that still fails says so in the log.
+
+### AXS: Exports Carry The Show's Date And Time
+
+Every AXS shop-page export said `# Date: Unknown`, although the page sends it. It is now read from there when the page sells exactly one event.
+
+---
+
 ## December 7, 2026 — v3.11.3
 
 ### AXS: An Auto-Pull Refreshes An Expired Page Itself

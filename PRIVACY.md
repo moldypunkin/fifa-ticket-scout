@@ -78,6 +78,7 @@ The extension does not contact any other servers, advertising networks, analytic
 | Permission | Why it's needed |
 |------------|----------------|
 | `storage` | Persist captured seats, license, visitor ID, and preferences across sessions |
+| `unlimitedStorage` | Save events with very many seats, which can pass Chrome's 10MB default. Nothing extra is collected |
 | `activeTab` | Send scan commands to the currently-open FIFA resale ticket tab |
 | `tabs` | Detect which match you are viewing in the active tab, and enable multi-tab tracking for Pro users |
 | `alarms` | Trigger the 24-hour background license re-verification |
