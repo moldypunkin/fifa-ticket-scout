@@ -673,8 +673,96 @@ function autoBadge(tabId, text, title) {
 
 const AUTO_KEEP_RE = /[#&]ts-keep(&|=|$)/;
 
+// AXS often opens on "Sorry, Your Session Expired … please click on the refresh
+// button below", and its seat map loads only after that REFRESH. Reloading the
+// address brings the same expired session back (seen 2026-12-07); the page's own
+// button starts a new one. So an auto-pull presses that button, ONCE. A page that
+// says nothing and sends no seats gets one plain reload instead, which may then
+// lead to the button, never the other way round.
+// A waiting room or an "are you a person" check is left alone: reloading can lose
+// a place in line, and a check is the person's to answer. Pure, tested.
+// page: { text, challenge } from axsPageProbe. Returns "refresh", "reload", "leave" or "wait".
+const AXS_EXPIRED_SETTLE_MS = 2000;    // the page says so: act once it has settled
+const AXS_SILENT_MS = 15000;           // it says nothing, and no seats came either
+function axsReloadVerdict(job, page, now) {
+  if (job.refreshed || job.freshFor || !job.axsLoadedAt || !page) return "wait";
+  const text = String(page.text || "").replace(/\s+/g, " ");
+  if (page.challenge || /waiting room|you are (now )?in (line|the queue)|your place in line|verify (that )?you are|are you (a )?(human|robot)|not a robot|press (and|&) hold|access denied|unusual (traffic|activity)|you have been blocked/i.test(text)) return "leave";
+  const waited = now - job.axsLoadedAt;
+  if (/session[^.]{0,30}expired/i.test(text)) return waited >= AXS_EXPIRED_SETTLE_MS ? "refresh" : "wait";
+  return !job.reloaded && waited >= AXS_SILENT_MS ? "reload" : "wait";
+}
+
+// Both run inside the page (executeScript serialises them, so each stands alone).
+function axsPageProbe() {
+  const seen = (f) => { const r = f.getBoundingClientRect(); return r.width > 100 && r.height > 60; };
+  return {
+    text: ((document.body && document.body.innerText) || "").slice(0, 20000),
+    challenge: Array.from(document.querySelectorAll("iframe")).some((f) =>
+      /captcha-delivery|challenges\.cloudflare|hcaptcha|arkoselabs|recaptcha\/(api2|enterprise)\/bframe/i.test(f.src || "") && seen(f)),
+  };
+}
+
+// Press the expired message's own button: visible, labelled exactly "Refresh", the
+// only one on the page, and only while the page says the session expired. Returns
+// whether it pressed anything.
+function axsPressRefresh() {
+  const body = ((document.body && document.body.innerText) || "").replace(/\s+/g, " ");
+  if (!/session[^.]{0,30}expired/i.test(body)) return false;
+  const all = Array.from(document.querySelectorAll("button, a, [role=button], input[type=button], input[type=submit]")).filter((b) => {
+    const r = b.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && /^refresh$/i.test(String(b.innerText || b.value || "").trim());
+  });
+  const hits = all.filter((b) => !all.some((x) => x !== b && b.contains(x)));   // a link wrapping a button is one button
+  if (hits.length !== 1) return false;
+  hits[0].click();
+  return true;
+}
+
+async function axsMaybeReload(tabId, job) {
+  if (job.refreshed || job.freshFor || job.axsLeft) return;
+  const tab = await chrome.tabs.get(tabId);
+  if (!/^https?:\/\/([^/]+\.)?axs\.com\//i.test((tab && tab.url) || "")) return;
+  if (tab.status !== "complete") { job.axsLoadedAt = null; return; }
+  if (!job.axsLoadedAt) job.axsLoadedAt = Date.now();
+  let frames = [];
+  try { frames = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: axsPageProbe }); }
+  catch (e) { return; }                // mid-navigation: look again on the next tick
+  if (job.freshFor) return;            // seats landed while we were asking
+  const got = (frames || []).map((f) => f && f.result).filter(Boolean);
+  if (!got.length) return;
+  const page = { text: got.map((f) => f.text).join("\n"), challenge: got.some((f) => f.challenge) };
+  const verdict = axsReloadVerdict(job, page, Date.now());
+  const said = page.text.replace(/\s+/g, " ").slice(0, 160);
+  if (verdict === "leave") {
+    job.axsLeft = true;
+    bgLog(`[auto-pull] tab ${tabId}: AXS is showing a queue or a check, leaving it alone`);
+  } else if (verdict === "refresh") {
+    job.refreshed = true;              // before the press: the page may navigate and arm again at once
+    let pressed = false;
+    try {
+      const r = await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, func: axsPressRefresh });
+      pressed = (r || []).some((f) => f && f.result);
+    } catch (e) { pressed = null; }    // the page went away under the press
+    bgLog(`[auto-pull] tab ${tabId}: AXS session expired, ${pressed === false ? "but no single Refresh button was found" : "pressed its Refresh button"}. Page said: ${said}`);
+  } else if (verdict === "reload") {
+    job.reloaded = true; job.axsLoadedAt = null;
+    bgLog(`[auto-pull] tab ${tabId}: AXS gave no seats, reloading once. Page said: ${said}`);
+    await chrome.tabs.reload(tabId);
+  }
+}
+
 function autoPullArm(tabId, url) {
   if (tabId == null) return;
+  // Our own AXS refresh or reload: the address may still carry #ts-auto, so the page arms again.
+  // Carry on with the SAME job. A new one would forget what it had done and repeat it
+  // for ever, and would restart the two-minute limit TicketPortal's wait relies on.
+  const prev = autoPull[tabId];
+  if (prev && (prev.reloaded || prev.refreshed) && !prev.done) {
+    Object.assign(prev, { freshFor: null, lastCount: -1, stableSince: Date.now() });
+    bgLog(`[auto-pull] tab ${tabId}: back after the reload`);
+    return;
+  }
   autoPull[tabId] = {
     armedAt: Date.now(), url: url || "", freshFor: null, scanStatus: null,
     lastCount: -1, stableSince: Date.now(), scanStarted: false, loadedAt: null, done: false,
@@ -715,6 +803,8 @@ async function autoPullTick(tabId) {
         job.scanStarted = true;          // passive site: the page's own traffic is the data
       }
     }
+
+    await axsMaybeReload(tabId, job);
 
     const gameKey = autoPullGameKey(job, tabGameMap[tabId]);
     const data = await chrome.storage.local.get("games");

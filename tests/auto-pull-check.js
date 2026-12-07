@@ -106,6 +106,67 @@ check("nothing known -> null", gameKeyOf({ freshFor: null }, undefined) === null
 check("the tick uses it, not tabGameMap alone",
   /const gameKey = autoPullGameKey\(job, tabGameMap\[tabId\]\);/.test(extractFn(bg, "autoPullTick")));
 
+out("\n--- AXS: one refresh of an expired page ---");
+global.AXS_EXPIRED_SETTLE_MS = Number(bg.match(/const AXS_EXPIRED_SETTLE_MS = (\d+);/)[1]);
+global.AXS_SILENT_MS = Number(bg.match(/const AXS_SILENT_MS = (\d+);/)[1]);
+const axsV = eval("(" + extractFn(bg, "axsReloadVerdict") + ")");
+const aj = (o) => Object.assign({ axsLoadedAt: T0, freshFor: null, reloaded: false }, o);
+const pg = (text, challenge) => ({ text, challenge: !!challenge });
+const late = T0 + AXS_SILENT_MS + 1, soon = T0 + AXS_EXPIRED_SETTLE_MS + 1;
+const EXPIRED = "Sorry, Your Session Expired\nStill Interested?\nYour session has been open for a while and has expired. If you'd like to keep browsing for tickets, please click on the refresh button below\nREFRESH";
+check("the real AXS message: press Refresh once settled", axsV(aj(), pg(EXPIRED), soon) === "refresh");
+check("not before the page has settled", axsV(aj(), pg(EXPIRED), T0 + 10) === "wait");
+check("an ordinary page still loading is left to load", axsV(aj(), pg("T-Mobile Center Select seats"), soon) === "wait");
+check("no wording and no seats for a while reloads", axsV(aj(), pg("T-Mobile Center"), late) === "reload");
+check("only ever ONE reload", axsV(aj({ reloaded: true }), pg("T-Mobile Center"), late) === "wait");
+check("expired AFTER the reload still gets its Refresh", axsV(aj({ reloaded: true }), pg(EXPIRED), late) === "refresh");
+check("only ever ONE Refresh, and no reload after it",
+  axsV(aj({ refreshed: true }), pg(EXPIRED), late) === "wait" && axsV(aj({ refreshed: true }), pg("T-Mobile Center"), late) === "wait");
+check("never once seats have arrived", axsV(aj({ freshFor: "axs:1" }), pg(EXPIRED), late) === "wait");
+// The press itself, against a fake page.
+{
+  const press = eval("(" + extractFn(bg, "axsPressRefresh") + ")");
+  const btn = (text, o) => { const b = Object.assign({ innerText: text, clicks: 0, w: 450, kids: [],
+    getBoundingClientRect() { return { width: this.w, height: 50 }; }, click() { this.clicks++; }, contains(x) { return x === this || this.kids.includes(x); } }, o); return b; };
+  const page = (text, els) => { global.document = { body: { innerText: text }, querySelectorAll: () => els }; };
+  let r = btn("REFRESH"), buy = btn("Buy tickets");
+  page(EXPIRED, [buy, r]);
+  check("presses Refresh, and nothing else", press() === true && r.clicks === 1 && buy.clicks === 0);
+  r = btn("REFRESH"); page("Select seats REFRESH", [r]);
+  check("no expired message: nothing is pressed", press() === false && r.clicks === 0);
+  r = btn("Refresh"); const r2 = btn("Refresh"); page(EXPIRED, [r, r2]);
+  check("two Refresh buttons: nothing is pressed", press() === false && r.clicks + r2.clicks === 0);
+  r = btn("Refresh"); const wrap = btn("Refresh", { kids: [r] }); page(EXPIRED, [wrap, r]);
+  check("a link wrapping the button is one button", press() === true && r.clicks === 1 && wrap.clicks === 0);
+  r = btn("Refresh", { w: 0 }); page(EXPIRED, [r]);
+  check("a hidden button is not pressed", press() === false && r.clicks === 0);
+  r = btn("Refresh and buy"); page(EXPIRED, [r]);
+  check("the label must be exactly Refresh", press() === false && r.clicks === 0);
+  delete global.document;
+}
+check("a waiting room is left alone", axsV(aj(), pg("You are now in line"), late) === "leave" && axsV(aj(), pg("Waiting Room"), late) === "leave");
+check("a person check is left alone, even with expired wording",
+  axsV(aj(), pg("Session expired. Verify you are human"), late) === "leave" && axsV(aj(), pg("", true), late) === "leave");
+check("a reCAPTCHA footer is not a check", axsV(aj(), pg("This site is protected by reCAPTCHA"), late) === "reload");
+// The address keeps #ts-auto, so the reloaded page arms again. That must not start a fresh job.
+{
+  global.autoPull = {}; global.bgLog = () => {}; global.autoBadge = () => {}; global.AUTO_POLL_MS = 1;
+  global.AUTO_KEEP_RE = /ts-keep/; global.autoPullTick = () => {};
+  const arm = eval("(" + extractFn(bg, "autoPullArm") + ")");
+  arm(5, "https://www.axs.com/e#ts-auto");
+  const first = autoPull[5]; first.armedAt = 123; first.reloaded = true;
+  arm(5, "https://www.axs.com/e#ts-auto");
+  check("re-arming after our reload keeps the job, its flag and its clock", autoPull[5] === first && first.reloaded && first.armedAt === 123);
+  first.reloaded = false; first.refreshed = true; arm(5, "https://www.axs.com/e#ts-auto");
+  check("and after our Refresh", autoPull[5] === first && first.refreshed);
+  first.done = true; arm(5, "https://www.axs.com/e#ts-auto");
+  check("a finished job is replaced", autoPull[5] !== first && !autoPull[5].refreshed);
+}
+check("the tick asks", /await axsMaybeReload\(tabId, job\);/.test(extractFn(bg, "autoPullTick")));
+check("axs.com only", /axs\\\.com/.test(extractFn(bg, "axsMaybeReload")));
+check("the auto-pull's only click is that Refresh",
+  (bg.slice(bg.indexOf("// ==== auto-pull"), bg.indexOf("// ==== auto-pull — END")).match(/\.click\(|dispatchEvent/g) || []).length === 1);
+
 out("\n--- mergeSeats: this page's seats only ---");
 global.autoPull = {};
 const mergeSeats = eval("(" + extractFn(bg, "mergeSeats") + ")");

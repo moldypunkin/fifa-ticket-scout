@@ -4,6 +4,20 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 7, 2026 — v3.11.3
+
+### AXS: An Auto-Pull Refreshes An Expired Page Itself
+
+AXS often opens on "Sorry, Your Session Expired" and only loads its seat map after its REFRESH button, so a TicketPortal pull of an AXS event waited two minutes and gave up unless somebody was there to click.
+
+**The button, not a reload.** Reloading the address brought the same expired session back; the page's own button starts a new one. The auto-pull presses it once, and only when the page says the session expired and shows exactly one visible button labelled "Refresh". A page that says nothing and sends no seats for 15 seconds gets one plain reload instead.
+
+**Never twice.** The address can still carry `#ts-auto`, so the refreshed page arms again; the existing job is kept rather than replaced, because a new one would forget what it had already done and repeat it for ever.
+
+**A waiting room or a person check is left alone.** Reloading can lose a place in line, and a check is for the person to answer.
+
+---
+
 ## December 4, 2026 — v3.11.1
 
 ### Starlight: Seats That Were Captured, Stored And Invisible
