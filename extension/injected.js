@@ -9,7 +9,7 @@
   // Three debugging rounds in this project were spent on results produced by a
   // build that had not been reloaded, which is indistinguishable from a change
   // that did not work. Compare this against what package.py prints.
-  const BUILD_STAMP = "b85a885c";
+  const BUILD_STAMP = "2d49fe30";
   
   // Detect which ticketing site we're on
   const isTicketmaster = window.location.hostname.includes('ticketmaster.com');
@@ -476,52 +476,340 @@
   // set of listing ids comes from somewhere that has not been identified yet,
   // so keep ranking every response until it is. Remove once that is settled.
   const isUnconfirmedSite = isAxs || isStubHub || isOnLocation;
-  const MAX_CANDIDATES = 60;
+  // Raised from 60 when the size floor moved from recording to reporting:
+  // small responses now take slots too, and a ticket page's beacons and
+  // config calls would otherwise fill the map before the inventory request
+  // that the ranking exists to catch ever arrives.
+  const MAX_CANDIDATES = 150;
   const CANDIDATE_MIN_CHARS = 2000;
   const candidates = new Map();   // path -> largest byte length seen
 
-  function recordCandidate(url, response) {
+  // The path to record a response under, or null when it should not be
+  // recorded at all. Shared by the fetch and XHR hooks so both rank into one
+  // list — the ranking is meant to answer "what DID the page fetch", and an
+  // answer that covers only half the ways a page can fetch is worse than none.
+  function candidatePath(url) {
     // Ticketmaster never passively captures — it is scan-only — but on an event
     // where Ticketmaster is the RESELLER rather than the primary seller, the
     // ISMDS facets endpoint 404s and the inventory lives somewhere else
     // entirely (the TMOL/VVS resale system). Recording candidates there costs
     // one clone per response and is the only way to see where.
-    if (!isPassiveSite && !isTicketmaster) return;
-    if (capStats.matched > 0 && !isUnconfirmedSite) return;
-    if (candidates.size >= MAX_CANDIDATES) return;
+    if (!isPassiveSite && !isTicketmaster) return null;
+    if (capStats.matched > 0 && !isUnconfirmedSite) return null;
+    if (candidates.size >= MAX_CANDIDATES) return null;
     const clean = String(url).split("?")[0];
-    if (PROBE_SKIP.test(clean)) return;
+    if (PROBE_SKIP.test(clean)) return null;
     // The Ticketmaster facets response is the known-good inventory endpoint and
     // runs to well over a megabyte. Ranking it means cloning and reading all of
     // it on every scan to learn something already known, so skip it: the point
     // of the ranking here is to find where inventory hides when facets fails.
-    if (isTicketmaster && /\/facets/.test(clean)) return;
+    if (isTicketmaster && /\/facets/.test(clean)) return null;
+    return clean;
+  }
+
+  // Every response is RECORDED; the size floor is applied when reporting, not
+  // here. It used to be applied here, which threw away the answer on the one
+  // shape of page that most needs it: a non-reserved production publishes a
+  // handful of price levels, and seven zones of JSON is a few hundred bytes,
+  // far under a floor written to find seat maps. Starlight's /earthwindfire
+  // recorded "1 candidate" out of 27 responses and looked like a page that
+  // fetched nothing but an advertisement.
+  function noteCandidate(clean, text, type) {
+    if (typeof text !== "string") return;
+    const prev = candidates.get(clean);
+    if (!prev || text.length > prev.len) {
+      candidates.set(clean, { len: text.length, type: type || "unknown" });
+    }
+  }
+
+  // Bytes under 1KB, so a 300-byte price-level payload does not print as "0KB"
+  // beside a 46KB script and read as empty.
+  function candidateSize(len) {
+    return len >= 1024 ? Math.round(len / 1024) + "KB" : len + "B";
+  }
+
+  function rankedCandidates(minChars) {
+    return [...candidates.entries()]
+      .filter((entry) => entry[1].len >= minChars)
+      .sort((a, b) => b[1].len - a[1].len);
+  }
+
+  function printRanked(ranked, limit) {
+    ranked.slice(0, limit).forEach((entry, i) => {
+      console.log(`[${SITE_TAG}]   ${i + 1}. ${candidateSize(entry[1].len)}  ` +
+        `${entry[1].type}  ${entry[0]}`);
+    });
+  }
+
+  function recordCandidate(url, response) {
+    const clean = candidatePath(url);
+    if (!clean) return;
     // Content type is recorded, not required. Evenue (Paciolan) is a legacy CGI
     // platform whose inventory can arrive as server-rendered HTML, so a
     // JSON-only filter would go blind on exactly the site most likely to need
     // this. PROBE_SKIP already drops images, fonts and tiles.
     const type = ((response.headers && response.headers.get("content-type")) || "")
       .split(";")[0].trim() || "unknown";
-    response.clone().text().then((t) => {
-      if (!t || t.length < CANDIDATE_MIN_CHARS) return;
-      const prev = candidates.get(clean);
-      if (!prev || t.length > prev.len) candidates.set(clean, { len: t.length, type: type });
-    }).catch(() => {});
+    response.clone().text().then((t) => noteCandidate(clean, t, type)).catch(() => {});
+  }
+
+  // The XHR twin of the above. Without it the ranking can only ever list what
+  // the page asked for with fetch(), and a jQuery application does its work
+  // over XHR — so on Tessitura TNEW the one diagnostic whose job is to name the
+  // endpoint MATCH_PATTERNS is missing could see nothing but the advertising
+  // scripts, which load with fetch. Starlight's /earthwindfire reported
+  //
+  //   23 responses seen, 0 matched ["/api/syos/"]
+  //   largest responses the page fetched (candidate endpoints):
+  //     1. 46KB  application/javascript  https://c.amazon-adsystem.com/aat/amzn.js
+  //
+  // with every one of the other 22 invisible to the list, which reads as "the
+  // page fetched nothing but an ad" and is simply the hook that was wired up.
+  function recordCandidateXhr(xhr, url) {
+    const clean = candidatePath(url);
+    if (!clean) return;
+    let text = null;
+    try {
+      // Throws when responseType is json, blob, arraybuffer or document.
+      text = xhr.responseText;
+    } catch (e) {
+      try {
+        text = typeof xhr.response === "string"
+          ? xhr.response
+          : JSON.stringify(xhr.response);
+      } catch (e2) { text = null; }
+    }
+    if (typeof text !== "string") return;
+    let type = "unknown";
+    try {
+      type = (xhr.getResponseHeader("content-type") || "").split(";")[0].trim() || "unknown";
+    } catch (e) { /* header access can throw on a cross-origin response */ }
+    noteCandidate(clean, text, type);
   }
 
   function reportCandidates() {
-    if (!candidates.size) {
+    const big = rankedCandidates(CANDIDATE_MIN_CHARS);
+    if (!big.length) {
       console.log(`[${SITE_TAG}] no responses over ${CANDIDATE_MIN_CHARS} chars were seen ` +
         `either — the page may be serving from cache, or the seat map may load ` +
         `only after you interact with it. Try a hard reload, then open the map.`);
+      // Saying only "nothing big" invites the conclusion that nothing was
+      // fetched. The small ones are recorded now and can be listed.
+      if (candidates.size) {
+        console.log(`[${SITE_TAG}] ${candidates.size} smaller response(s) WERE recorded — ` +
+          `run __fifaCaptureDump() to list them with their sizes. A payload ` +
+          `holding a few price levels can be only a few hundred bytes.`);
+      }
       return;
     }
-    const ranked = [...candidates.entries()].sort((a, b) => b[1].len - a[1].len).slice(0, 10);
     console.log(`[${SITE_TAG}] largest responses the page fetched (candidate endpoints):`);
-    ranked.forEach(([path, info], i) => {
-      console.log(`[${SITE_TAG}]   ${i + 1}. ${Math.round(info.len / 1024)}KB  ${info.type}  ${path}`);
-    });
+    printRanked(big, 10);
   }
+
+  // The same report, on demand. scheduleCaptureSummary() stops for good after
+  // MAX_SUMMARIES, and both of those fire within ~25 seconds of load — but on
+  // a flow where the inventory is not requested until the visitor picks a date
+  // and opens a price point, that window shuts before the interaction. The
+  // responses are still recorded; nothing was left to print them. Starlight's
+  // /earthwindfire showed the shape of the problem:
+  //
+  //   17:47:57  capture: 22 responses seen, 0 matched ["/api/syos/"]
+  //   17:48:04  no performance number in this url — choose a date and open a
+  //             price point
+  //   17:48:09  capture (final): 29 responses seen, 0 matched
+  //
+  // Advice to go and click something, followed by silence from the only thing
+  // that could report what the clicking fetched.
+  function dumpCaptureState() {
+    console.log(`[${SITE_TAG}] on demand: ${capStats.seen} responses seen, ` +
+      `${capStats.matched} matched ${JSON.stringify(MATCH_PATTERNS)}, ` +
+      `${capStats.parsed} parsed as JSON, ${capStats.notJson} not JSON, ` +
+      `${capStats.posted} sent to the service worker`);
+    if (!isPassiveSite && !isTicketmaster) {
+      console.log(`[${SITE_TAG}] candidate recording is off on this site, so the list ` +
+        `below is empty by design rather than because nothing was fetched.`);
+    }
+    // Everything, not just what clears the reporting floor. Someone who typed
+    // this wants the whole list; the floor exists to keep the AUTOMATIC summary
+    // short, and applying it here is how 26 of 27 responses stayed invisible.
+    const all = rankedCandidates(0);
+    if (!all.length) {
+      console.log(`[${SITE_TAG}] no responses recorded — either the page asked for ` +
+        `nothing since it loaded, or everything it asked for is on the skip ` +
+        `list (images, fonts, map tiles).`);
+    } else {
+      console.log(`[${SITE_TAG}] every response recorded, largest first (${all.length}; ` +
+        `the automatic summary lists only those over ${CANDIDATE_MIN_CHARS} chars):`);
+      printRanked(all, 40);
+    }
+    return `${capStats.seen} seen, ${capStats.matched} matched, ` +
+      `${candidates.size} recorded`;
+  }
+  try { window.__fifaCaptureDump = dumpCaptureState; } catch (e) { /* frozen window */ }
+
+  function describeEl(el) {
+    // SVG elements carry an SVGAnimatedString here, not a string.
+    const cls = el.className && typeof el.className === "string"
+      ? "." + el.className.trim().split(/\s+/).slice(0, 2).join(".")
+      : "";
+    return `${String(el.tagName || "?").toLowerCase()}${el.id ? "#" + el.id : ""}${cls}`;
+  }
+
+  // What the page is SHOWING, for pages that serve inventory in the HTML
+  // document instead of over an API.
+  //
+  // Starlight's /earthwindfire looked like one of them. A capture there saw 25
+  // responses of which exactly ONE went to the venue —
+  //
+  //   736B  application/json  /f-beare-he-The-are-begardly-Knock-Knocke-a-once-
+  //
+  // a randomised Imperva bot-protection path, matching the incap_ses_ cookies
+  // the host sets; the other 24 were Amazon ads, Pinterest and Clarity. What
+  // that actually showed is narrower than "this page has no API": the page
+  // carries a "View Seat Map" button, and every one of those captures was taken
+  // before it was pressed. TNEW renders the package list into the document and
+  // asks SYOS for the map only on demand. So the server-rendered part is real
+  // and this scanner reads it, but it is not evidence that SYOS is absent.
+  //
+  // It reports the shape of what is on screen — element names, prices, wording,
+  // embedded blobs — so a parser is written against the real DOM rather than a
+  // guess at it. Evenue needed the same thing and got __fifaEvenueScan(), which
+  // is hard-coded to one venue's price; this one assumes nothing.
+  function pageScan() {
+    const out = (m) => console.log(`[${SITE_TAG}] scan: ${m}`);
+    const list = (prefix, items) => items.forEach((t, i) =>
+      console.log(`[${SITE_TAG}]   ${prefix}${i + 1}. ${t}`));
+    const text = (el) => (el.textContent || "").trim().replace(/\s+/g, " ");
+    const leaves = (limit, rx, cap) => {
+      const hits = [];
+      try {
+        document.querySelectorAll("body *").forEach((el) => {
+          if (hits.length >= limit) return;
+          // Leaf elements only: a container repeats its children's text, so
+          // every ancestor of a price would match and name nothing useful.
+          if (el.children && el.children.length) return;
+          const t = text(el);
+          if (t && t.length < cap && rx.test(t)) hits.push(`${describeEl(el)} "${t}"`);
+        });
+      } catch (e) { /* no DOM access */ }
+      return hits;
+    };
+
+    try {
+      out(`title="${document.title}" path=${(window.location || {}).pathname}`);
+    } catch (e) { /* no DOM access */ }
+
+    try {
+      const heads = [];
+      document.querySelectorAll("h1, h2, h3").forEach((el) => {
+        if (heads.length < 8) heads.push(`${el.tagName.toLowerCase()} "${text(el).slice(0, 80)}"`);
+      });
+      out(heads.length ? "headings: " + heads.join(" | ") : "no headings found");
+    } catch (e) { /* no DOM access */ }
+
+    const prices = leaves(25, /\$\s?\d{1,5}(?:[.,]\d{2})?/, 60);
+    out(prices.length
+      ? `${prices.length} element(s) that read as a price (these names are what a parser selects on):`
+      : "nothing on screen reads as a price — if prices ARE visible, they may be in " +
+        "an iframe, a canvas, or a shadow root, none of which this reaches");
+    list("price ", prices);
+
+    // Where a published count would be, if one is published at all. On a
+    // non-reserved production this is the difference between a usable number
+    // and a price list.
+    const avail = leaves(15,
+      /\d+\s*(?:seat|ticket)s?\s*(?:left|remaining|available)|sold\s*out|no longer available|limited availability/i,
+      80);
+    out(avail.length ? `${avail.length} availability phrase(s):`
+      : "no availability wording on screen — a non-reserved production may publish " +
+        "no counts at all, in which case prices are the most that can be read");
+    list("avail ", avail);
+
+    try {
+      out(`structure: ${document.querySelectorAll("table").length} table(s) / ` +
+        `${document.querySelectorAll("table tr").length} row(s), ` +
+        `${document.querySelectorAll("select").length} select(s) / ` +
+        `${document.querySelectorAll("select option").length} option(s), ` +
+        `${document.querySelectorAll("form").length} form(s), ` +
+        `${document.querySelectorAll("iframe").length} iframe(s)`);
+    } catch (e) { /* no DOM access */ }
+
+    try {
+      const keys = [];
+      let blobs = 0;
+      document.querySelectorAll('script[type="application/json"], script#__NEXT_DATA__')
+        .forEach((el) => {
+          if (!el.textContent) return;
+          blobs++;
+          try {
+            const o = JSON.parse(el.textContent);
+            if (o && typeof o === "object") keys.push(Object.keys(o).slice(0, 8).join(","));
+          } catch (e) { /* not json */ }
+        });
+      out(`${blobs} embedded JSON blob(s)${keys.length ? ": " + keys.join(" ;; " ) : ""}`);
+    } catch (e) { /* no DOM access */ }
+
+    return `${prices.length} price-like, ${avail.length} availability-like element(s)`;
+  }
+  try { window.__fifaPageScan = pageScan; } catch (e) { /* frozen window */ }
+
+  function describeElFull(el) {
+    const cls = el.className && typeof el.className === "string"
+      ? "." + el.className.trim().split(/\s+/).join(".")
+      : "";
+    return `${String(el.tagName || "?").toLowerCase()}${el.id ? "#" + el.id : ""}${cls}`;
+  }
+
+  // Tessitura TNEW names its ticket selector with stable `tn-` ids and classes
+  // — tn-ticket-selector__pricetype-fee-breakdown, tn-sold-out-zones-heading,
+  // tn-fee-disclaimer-5719-45. That is PLATFORM markup, not one venue's theme,
+  // so what is read off it serves Ruth Eckerd and any other TNEW site equally.
+  //
+  // __fifaPageScan() found the prices on /earthwindfire but not the section
+  // names beside them, because it only reports leaf elements whose own text
+  // reads as money. This prints the selector's elements and the option lists,
+  // which is where the names, the sold-out zones and any published quantity
+  // cap actually live.
+  function tnewScan() {
+    const out = (m) => console.log(`[${SITE_TAG}] tnew: ${m}`);
+    const line = (m) => console.log(`[${SITE_TAG}]   ${m}`);
+    const text = (el) => (el.textContent || "").trim().replace(/\s+/g, " ");
+    const all = (sel, root) => {
+      try {
+        const found = (root || document).querySelectorAll(sel);
+        return found ? Array.prototype.slice.call(found) : [];
+      } catch (e) { return []; }
+    };
+
+    const nodes = all('[id^="tn-"], [class*="tn-ticket-selector"], ' +
+      '[class*="tn-sold-out"], [class*="tn-syos"], [class*="tn-zone"]');
+    if (!nodes.length) {
+      out('nothing carrying a "tn-" id or class — either this is not a Tessitura ' +
+        'ticket page, or the selector has not rendered yet');
+    } else {
+      out(`${nodes.length} Tessitura element(s). Leaf text is quoted; a container ` +
+        `is named only, since its text is just its children's repeated:`);
+      nodes.slice(0, 150).forEach((el, i) => {
+        const leaf = !(el.children && el.children.length);
+        line(`${i + 1}. ${describeElFull(el)}${leaf ? ` "${text(el).slice(0, 90)}"` : ""}`);
+      });
+      if (nodes.length > 150) line(`… and ${nodes.length - 150} more`);
+    }
+
+    // Option lists: a quantity picker's largest option is a PUBLISHED CAP, not
+    // availability. Worth printing precisely so the two are not confused — the
+    // Ticketmaster 200-ceiling truncated real counts silently for months.
+    const sels = all("select");
+    out(`${sels.length} select(s):`);
+    sels.slice(0, 12).forEach((sel, i) => {
+      const opts = all("option", sel);
+      line(`s${i + 1}. ${describeElFull(sel)} — ${opts.length} option(s): ` +
+        opts.slice(0, 15).map(text).join(" / ") + (opts.length > 15 ? " …" : ""));
+    });
+
+    return `${nodes.length} tn- element(s), ${sels.length} select(s)`;
+  }
+  try { window.__fifaTnewScan = tnewScan; } catch (e) { /* frozen window */ }
 
   // One line per matched response, with the body's top-level shape. That shape
   // is what background.js routes on (StubHub needs `items`, TickPick and
@@ -2205,7 +2493,14 @@
 
     if (this._ftsUrl) {
       this.addEventListener("load", () => {
-        if (xhrSettle()) countResponse(xhrWillCapture);
+        if (!xhrSettle()) return;
+        countResponse(xhrWillCapture);
+        // The same condition the fetch hook applies: a response that matched is
+        // not a candidate for "what should have matched instead", unless the
+        // site's inventory endpoint is still unconfirmed.
+        if (!xhrWillCapture || isUnconfirmedSite || isTicketmaster) {
+          recordCandidateXhr(this, this._ftsUrl);
+        }
       });
       for (const ev of ["error", "abort", "timeout"]) {
         this.addEventListener(ev, () => {
