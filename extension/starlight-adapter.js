@@ -47,6 +47,34 @@
 // background.js) and the popup matches on it — exactly what AXS needed when
 // Veritix keyed on a token that shop.axs.com urls do not carry.
 //
+// /earthwindfire is the same shape and showed what that flow looks like on
+// screen. The page is headed "Choose Your Seat" with the performance date
+// ("June 8, 2027 8:00PM") beside a "View Seat Map" button, and below it
+// "Available Sections" as radio buttons — VIP 1 $527.50, VIP 2 $377.50,
+// VIP 3 $285.75 — with "Choose an available section to see ticket options".
+// A seat-map thumbnail sits to the right carrying a six-price legend:
+// $30.50, $49.50, $60.50, $96.00, $139.50, $169.50.
+//
+// "View Seat Map" here opens a flat PICTURE: the thumbnail enlarged, with the
+// price legend and nothing clickable on it. A capture taken straight after
+// pressing it saw 23 responses, of which the only one addressed to the venue
+// was that Imperva path again. So this production is non-reserved — there is
+// no seat list behind it and no /api/syos/ call to miss. That is the opposite
+// of /russell-dickerson, whose map IS interactive and answered with 715 seats
+// on one screen, from a url of exactly the same shape.
+//
+// Which means the button is the test, and the url cannot tell you: Starlight
+// sells both kinds and both live at /<slug> with no number. Reserved →
+// capture SYOS. Non-reserved → nothing is ever requested, and whatever can be
+// known is in the document.
+//
+// One trap in reading that document: "Available Sections" listed three VIP
+// items (VIP 1 $527.50, VIP 2 $377.50, VIP 3 $285.75) while the legend beside
+// it priced six zones ($30.50 to $169.50). A parser that reports the radio
+// list as the inventory would publish the three dearest items as though they
+// were the whole event. Whether the other six are sold out or sold through
+// another control is NOT established — do not assume which.
+//
 // Still unconfirmed for the OTHER url shape: that the 5426 in /gruffalo/5426
 // is the same number SYOS puts in `performanceId`. The slug fallback covers it
 // either way now, but the worker still says which key it used, once per event,
@@ -129,11 +157,35 @@
         // Not a dead end: this is the shape /russell-dickerson has, and its
         // seats arrive from SYOS all the same. Say what actually produces them
         // rather than leaving a page that captures fine looking broken.
-        console.log('[STAR] no performance number in this url — that is normal ' +
-          'for this flow. Choose a date and open a price point: the seat map ' +
-          'is not fetched until then, and the seats are stored under the ' +
-          'performanceId SYOS reports. The dashboard finds them by the page ' +
-          'slug instead, so no number here is needed.');
+        // Name the control, not a paraphrase of it. "Open a price point" sent
+        // four captures of /earthwindfire in a row that never pressed the one
+        // button that fetches anything: the page shows "Choose Your Seat" with
+        // a server-rendered package list, and the map sits behind "View Seat
+        // Map". Nothing reaches SYOS until that is pressed, so every capture
+        // read as "this page has no API" when it had not been asked for one.
+        // Two different productions sit behind identical-looking urls, and the
+        // "View Seat Map" button is what tells them apart. Promising that SYOS
+        // answers is wrong for half of them.
+        console.log('[STAR] no performance number in this url — that is normal for ' +
+          'this flow, and the number is not needed: the dashboard matches on ' +
+          'the page slug. Press "View Seat Map" to find out which kind of ' +
+          'production this is.');
+        console.log('[STAR]   • an interactive map you can click = reserved seating. ' +
+          'SYOS is called as it opens and the seats are captured, stored ' +
+          'under the performanceId it reports. One screen is fetched per ' +
+          'zone you open, so open each zone for full coverage.');
+        console.log('[STAR]   • a flat picture with a price legend and nothing ' +
+          'clickable = non-reserved. There is no seat inventory to capture ' +
+          'at all; the sections and prices are rendered into the document ' +
+          'and read from there instead.');
+        // The capture summary has stopped reporting by the time anyone has
+        // finished clicking, so telling them to click without telling them how
+        // to see the result leaves the next capture as blind as this one.
+        console.log('[STAR] __fifaCaptureDump() prints what the page has fetched ' +
+          'since, which is the only way to tell "nothing was requested" from ' +
+          '"something was requested and not matched". __fifaPageScan() prints ' +
+          'what is on screen and which elements hold it, for when the answer ' +
+          'is that nothing was requested.');
       }
     }, 500);
   }
