@@ -831,9 +831,13 @@ function renderDealsTab() {
     // Expanded like the dashboard's own read: the Best Value tab scores
     // listings against their peers, and a GA section left as one record would
     // weigh the same as somebody's single resale seat.
+    // Accessible seating dropped as the dashboard drops it. This tab reads
+    // storage on its own rather than through renderDashboard, so leaving it out
+    // here is not optional: a wheelchair seat priced below the section around
+    // it scores as the find of the event, and it is not one the team can buy.
     const seats = game
-      ? expandSeatCounts(
-          Object.values(game.seats || {}).filter((s) => s.exclusive !== false && s.price != null))
+      ? scoutPartitionAccessible(expandSeatCounts(
+          Object.values(game.seats || {}).filter((s) => s.exclusive !== false && s.price != null))).seats
       : [];
 
     if (seats.length < 2) {
@@ -969,6 +973,17 @@ function renderSectionFilterInfo(shown, total) {
   input.classList.toggle("no-match", none);
 }
 
+// How many seats the popup is not showing, so a count that looks short is
+// explained rather than merely looking wrong. Says nothing at all when there
+// were none, which is the common case.
+function renderAccessibleNote(dropped) {
+  const el = document.getElementById("accessibleNote");
+  if (!el) return;
+  el.textContent = dropped
+    ? `${dropped.toLocaleString()} accessible seat${dropped === 1 ? "" : "s"} not shown`
+    : "";
+}
+
 function wireSectionFilter() {
   const input = document.getElementById("sectionFilter");
   const clear = document.getElementById("sectionFilterClear");
@@ -1020,8 +1035,20 @@ function renderDashboard(game) {
   // stats, the category tabs, the best deals and the block table always agree.
   currentGameData = game;
   wireSectionFilter();
-  const seats = applySectionFilter(allSeats);
-  renderSectionFilterInfo(seats.length, allSeats.length);
+
+  // Accessible seating is dropped here, before anything below reads the list.
+  // The team does not buy or shadow it, and the exported file has left it out
+  // since v3.8.0 -- but the popup went on counting it, so the Seats figure and
+  // the row count of the file exported from that very screen disagreed on
+  // every event that had any, and neither number was wrong. Dropped in the
+  // same one place as the section filter, for the same reason: it is what
+  // stops the stats, the tabs, the deals and the block table from
+  // contradicting each other.
+  const sellable = scoutPartitionAccessible(allSeats);
+  renderAccessibleNote(sellable.dropped);
+
+  const seats = applySectionFilter(sellable.seats);
+  renderSectionFilterInfo(seats.length, sellable.seats.length);
 
   renderMatchInfo(match, seats.length);
   renderStatsBar(seats);

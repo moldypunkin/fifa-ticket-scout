@@ -370,6 +370,45 @@ const INFO = { name: "The Midland Theatre - Select", date: null, venue: "The Mid
     logs.filter((l) => /seats from/.test(l)).pop());
 
   out("");
+  out("--- accessible seating on a resale offer ---");
+  // seatType is the only field that names it on this flow, and seatType is
+  // deliberately kept OUT of `attrs` on resale, where every seat would
+  // otherwise read "FLASHSEATS". So until the accessible test read seatType
+  // directly, an accessible resale seat reached the export carrying nothing
+  // that named it: not in its status, not in its attributes, not in its
+  // section. It was written into the file as an ordinary seat.
+  stored = null;
+  const RESALE_ADA = {
+    offers: [
+      { category: "SEAT", offerID: "9000000180671999", offerType: "FLASHSEATS",
+        totalPrice: 80, connectionFee: 0, buyerConnectionFeeRate: 0, salesTax: 0,
+        sellerNotes: "",
+        items: [
+          { rowLabel: "A", sectionLabel: "110", id: "9000000277111111",
+            number: "4", seatType: "WHEELCHAIR", priceLevelLabel: "Lower",
+            originalPrice: 80 },
+          { rowLabel: "A", sectionLabel: "110", id: "9000000277111112",
+            number: "5", seatType: "COMPANION", priceLevelLabel: "Lower",
+            originalPrice: 80 },
+          { rowLabel: "B", sectionLabel: "110", id: "9000000277111113",
+            number: "6", seatType: "FLASHSEATS", priceLevelLabel: "Lower",
+            originalPrice: 80 },
+        ] },
+    ],
+  };
+  await ctx.saveAxsVeritixSeats("Z4khGgAAAABaN9uxAgAAAADY", RESALE_ADA, 4, "axs",
+    { name: "Geese", venue: "The Midland Theatre" });
+  const aSeats = Object.values((stored["axs:Z4khGgAAAABaN9uxAgAAAADY"] || {}).seats || {});
+  check("three resale seats stored", aSeats.length === 3, String(aSeats.length));
+  const wc = aSeats.find((x) => x.seat === "4");
+  const comp = aSeats.find((x) => x.seat === "5");
+  const plain = aSeats.find((x) => x.seat === "6");
+  check("a wheelchair seatType is flagged", !!wc && wc.accessible === true);
+  check("a companion seatType is flagged too", !!comp && comp.accessible === true);
+  check("and the ordinary resale seat beside them is not",
+    !!plain && plain.accessible === false);
+
+  out("");
   out("--- price levels survive a worker restart ---");
   // The price payload arrives once on load; offer/search is polled every
   // minute and the worker sleeps in between. Holding the levels only in memory

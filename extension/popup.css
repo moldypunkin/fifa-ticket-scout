@@ -2794,6 +2794,17 @@ body {
 
 .section-filter-info.no-match { color: #c0392b; }
 
+/* Accessible seats are not shown or counted anywhere in the popup (the team
+   does not buy them), so the figure above is short by however many there were.
+   This says by how many, quietly. */
+.accessible-note {
+  padding: 0 14px 6px;
+  font-size: 11px;
+  color: #6b7a9e;
+}
+
+.accessible-note:empty { display: none; }
+
 /* ─── Best value tab ─────────────────────────────────────────────────────
    A ranking, not a verdict: every row states the gap and what it was measured
    against, so a weak best-of reads as weak rather than as a find. */

@@ -62,7 +62,11 @@
   // accessibility data), or its section, area or attributes say ADA / wheelchair / handicap(ped) / accessible.
   // The seats stay in the extension's own store and popup; only the file leaves them out, and its header says
   // how many it dropped.
-  const ACCESSIBLE_RE = /\bada\b|wheel\s*chair|handicap|accessib/i;
+  // "companion" is in the pattern because a wheelchair companion seat is sold as its own seat and the team does
+  // not buy it either. It is the one term that can match something else -- an AXS premiumPerk reading "companion
+  // pass" would drop a standard seat -- so if sellable inventory ever goes missing, the `# Accessible Excluded`
+  // count is where it went.
+  const ACCESSIBLE_RE = /\bada\b|wheel\s*chair|handicap|accessib|\bcompanion\b/i;
   function isAccessibleSeat(seat) {
     const s = seat || {};
     if (s.accessible === true) return true;
@@ -73,6 +77,21 @@
       if (ACCESSIBLE_RE.test(text)) return true;
     }
     return false;
+  }
+
+  // Splits a seat list into what the team would buy and what it would not. Shared with the popup, which loads
+  // this file too, so the dashboard and the file exported from it cannot disagree about what an event holds --
+  // they did until now: the file dropped these seats while the popup counted them, so the Seats figure and the
+  // row count of the CSV never matched and neither number was wrong.
+  function partitionAccessible(seats) {
+    const list = Array.isArray(seats) ? seats : [];
+    const keep = [];
+    let dropped = 0;
+    for (const s of list) {
+      if (isAccessibleSeat(s)) dropped++;
+      else keep.push(s);
+    }
+    return { seats: keep, dropped };
   }
 
   // game: one entry of chrome.storage.local.games
@@ -91,8 +110,9 @@
     const expand = typeof o.expand === "function" ? o.expand : function (x) { return x; };
     const priced = expand(
       Object.values(game.seats || {}).filter((s) => s.exclusive !== false && s.price != null));
-    const seats = priced.filter((s) => !isAccessibleSeat(s));
-    const adaDropped = priced.length - seats.length;
+    const split = partitionAccessible(priced);
+    const seats = split.seats;
+    const adaDropped = split.dropped;
     if (seats.length === 0) return null;
 
     const match = game.match || null;
@@ -160,4 +180,5 @@
   root.scoutListingType = listingType;
   root.scoutListingView = listingView;
   root.scoutIsAccessibleSeat = isAccessibleSeat;
+  root.scoutPartitionAccessible = partitionAccessible;
 })(typeof self !== "undefined" ? self : this);

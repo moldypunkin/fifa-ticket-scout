@@ -4,6 +4,75 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 18, 2026 — v3.11.5
+
+### Accessible Seats Are Hidden In The Popup, Not Just The File
+
+Wheelchair, ADA, handicapped and companion seats have been left out of the exported CSV since v3.8.0, but the
+popup went on showing and counting them. The Seats figure on the dashboard and the row count of the file
+exported from that same screen disagreed on every event that had any, and neither number was wrong, which is
+the worst kind of disagreement to debug.
+
+They are now dropped from the popup too — the stats bar, the category tabs, the Best Value list and the block
+table — and a line under the stats reads `N accessible seats not shown`, so a count that looks short is
+explained rather than reading as a broken capture. It is the screen's version of the file's
+`# Accessible Excluded: N` header.
+
+Dropped in ONE place per screen, before anything is drawn, which is what stops the panels from contradicting
+each other. The Best Value tab needed its own: it reads storage directly rather than through the dashboard, and
+a wheelchair seat priced below the section around it scores as the find of the event.
+
+The seats are still captured and still stored. Only what is shown and what is written changed.
+
+### Companion Seats Were Never Actually Excluded
+
+v3.8.0 said companion seats were left out of the export. The pattern it used never had the word in it, so a
+seat labelled only "Companion", with no ADA or wheelchair wording beside it, went into the file. It is in the
+pattern now.
+
+It is the one term that can match something innocent — an AXS perk reading "companion pass" would drop a
+standard seat. If sellable inventory ever goes missing, the `# Accessible Excluded` count is where it went.
+
+### AXS: Accessible Resale Seats Were Written As Ordinary Ones
+
+On the Veritix resale flow `seatType` is the only field that names accessible seating, and it is deliberately
+kept out of a seat's attributes there, where every listing would otherwise read "FLASHSEATS". The accessible
+test only read `statusCodeLabel`. So a resale seat whose `seatType` was WHEELCHAIR or COMPANION carried nothing
+any filter downstream could see — not in its status, not its attributes, not its section — and went into the
+export as a standard seat.
+
+Both AXS parsers now test through the export's own definition of accessible, so the parser, the dashboard and
+the file cannot drift apart on what counts. That also removed a false positive: the old test was `/ADA/i`,
+which matches "CANADA".
+
+### The Capture Ranking Was Blind To XHR
+
+When a capture pattern matched nothing, the ranking that answers "then what DID the page fetch?" was fed only
+from the `fetch` hook. Any site loading its inventory over XMLHttpRequest could therefore only ever be told
+about whatever `fetch` happened to load, which on those pages is advertising and analytics. Both hooks now rank
+through one gate.
+
+Two things were hiding the evidence alongside it. The 2,000-character floor was applied when recording rather
+than when reporting, so a small payload was discarded before anyone could ask about it — on one live page that
+threw away 26 of 27 responses. And the automatic summary stops after two reports, both inside about 25 seconds
+of load, before the user has clicked anything, so a flow that only fetches after a click could not be diagnosed
+at all. `__fifaCaptureDump()` prints the same thing on demand, with no floor.
+
+Two read-the-page diagnostics for when there is no response to read: `__fifaPageScan()` (prices, headings,
+availability wording, embedded JSON) and `__fifaTnewScan()` (Tessitura's `tn-` markup and its option lists,
+which serves Ruth Eckerd as well as Starlight).
+
+### Tests
+
+- `accessible-check` — one shared definition of what counts as accessible, and that the popup drops them once
+  per screen before anything draws.
+- `axs-veritix-check` — an accessible resale seat is recognised from its `seatType` alone.
+- `capture-count-check` — the ranking covers XHR as well as fetch, a response under the floor is still
+  recorded, and the ranking can be asked for after the summary has stopped.
+- 58 suites.
+
+---
+
 ## December 7, 2026 — v3.11.4
 
 ### AXS: Large Shows Were Read And Never Saved

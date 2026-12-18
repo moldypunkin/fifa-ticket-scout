@@ -72,6 +72,11 @@
     <!-- Stats Bar -->
     <div class="stats-bar" id="statsBar"></div>
 
+    <!-- Says how many accessible seats were left out, so a count that looks
+         short is explained rather than just looking wrong. Mirrors the
+         `# Accessible Excluded: N` line in the exported file. -->
+    <div class="accessible-note" id="accessibleNote"></div>
+
     <!-- Section filter. Applied in renderDashboard() before anything is drawn,
          so the stats, categories, best deals and block table all show the same
          seats. Works on every source: it reads the seat's block, which every

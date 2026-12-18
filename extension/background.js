@@ -5142,7 +5142,14 @@ async function saveAxsVeritixSeats(token, body, tabId, site, eventInfo, axsPageI
         price: Math.round(dollars * 1000),
         exclusive: true,
         site: "axs",
-        accessible: /ADA/i.test(status) ||
+        // The two fields AXS marks accessible seating in, tested with the
+        // export's own definition (csv-export.js, importScripts'd above) so
+        // this parser, the dashboard and the file cannot drift apart on what
+        // counts. seatType is read HERE even on resale, where it is
+        // deliberately kept out of `attrs` below -- an accessible resale seat
+        // was otherwise reaching the export carrying nothing that named it.
+        // The old test was /ADA/i, which also matched "CANADA"; \bada\b does not.
+        accessible: scoutIsAccessibleSeat({ attributes: [status, String(item.seatType || "")] }) ||
           (Array.isArray(item.disabilityTypes) && item.disabilityTypes.length > 0),
         attributes: attrs,
       };
@@ -5266,8 +5273,9 @@ async function saveAxsSeats(eventId, body, tabId, site, eventInfo) {
       const qty = Number(listing.quantity) || 1;
       const attributes = axsAttributes(listing);
       const listingId = String(listing.id || `${block}-${row}`);
-      const accessible = /\b(ada|accessible|wheelchair)\b/i
-        .test(fullSection + " " + attributes.join(" "));
+      // The same shared definition as the Veritix path, which adds handicap(ped)
+      // and companion to what this used to look for.
+      const accessible = scoutIsAccessibleSeat({ block: fullSection, attributes });
 
       // AXS publishes no seat numbers, only section and row, so a listing of N
       // becomes N seats with an empty seat field — as TickPick and Vivid do.
