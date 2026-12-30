@@ -206,6 +206,34 @@ window.addEventListener("message", (event) => {
   // rather than the url (coming out of a Ticketmaster queue is the one that
   // bites) the adapter knew the id and the popup said "Could not find event
   // ID". Forward it so the popup has something to fall back on.
+  // A facets request the page was refused, re-sent from the service worker,
+  // which host permissions exempt from page CORS. The reply is posted back to
+  // the MAIN world against the same id. Always answers, even on failure: the
+  // adapter is waiting on this and a silent drop would hang the scan.
+  if (event.data?.type === "FIFA_TICKET_SCOUT_BG_FETCH") {
+    const id = event.data.id;
+    const reply = (result) => window.postMessage({
+      type: "FIFA_TICKET_SCOUT_BG_FETCH_RESULT",
+      id,
+      result,
+    }, "*");
+    try {
+      chrome.runtime.sendMessage({
+        type: "TM_FACETS_FETCH",
+        url: event.data.url,
+        headers: event.data.headers || {},
+      }, (resp) => {
+        if (chrome.runtime.lastError) {
+          reply({ ok: false, error: chrome.runtime.lastError.message });
+          return;
+        }
+        reply(resp || { ok: false, error: "the service worker sent no reply" });
+      });
+    } catch (e) {
+      reply({ ok: false, error: e.message });
+    }
+  }
+
   if (event.data?.type === "FIFA_TICKET_SCOUT_ADAPTER_READY") {
     safeSendMessage({
       type: "ADAPTER_READY",

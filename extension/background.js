@@ -866,6 +866,71 @@ chrome.tabs.onRemoved.addListener((tabId) => { delete autoPull[tabId]; });
 // storage.session, not a plain object: the service worker is killed freely and
 // a queue can outlast several of its lifetimes. Memory-only, so it is gone
 // when Chrome closes, and never written to disk.
+// Ticketmaster's inventory service, requested from here instead of from the
+// page. The manifest holds host access to https://services.ticketmaster.com/*,
+// and a fetch from the service worker under host access is not subject to page
+// CORS -- no preflight to decline -- while still sending that origin's cookies.
+// So a request the page was refused can be tried again here, and whatever comes
+// back, including a plain HTTP status, is more than the page could learn.
+//
+// Deliberately narrow: only these hosts, only GET. It exists to get past a
+// CORS refusal, not to become a general proxy for the page.
+//
+// Two of them, because Ticketmaster splits its inventory: services serves
+// primary, offeradapter serves resale, and an event sold only as resale is a
+// 403 on the first and 200 on the second. Still an exact-match allowlist
+// rather than a *.ticketmaster.com suffix test \u2014 a suffix test would also
+// admit every other host the page could name, which is the proxy this is
+// written not to be.
+const TM_FACETS_HOSTS = ["services.ticketmaster.com", "offeradapter.ticketmaster.com"];
+// Forbidden header names: the browser refuses to let fetch set them and would
+// drop them silently. Removed here so the request is honest about what it sends.
+const TM_DROP_HEADERS = ["referer", "user-agent"];
+
+async function fetchFacetsFromWorker(url, headers) {
+  let parsed;
+  try {
+    parsed = new URL(url);
+  } catch (e) {
+    return { ok: false, error: "not a url" };
+  }
+  if (parsed.protocol !== "https:" || TM_FACETS_HOSTS.indexOf(parsed.hostname) === -1) {
+    bgLog(`[background] refused a worker fetch for ${parsed.hostname} — only ` +
+      `${TM_FACETS_HOSTS.join(" and ")} are allowed here`);
+    return { ok: false, error: `only ${TM_FACETS_HOSTS.join(" and ")} may be fetched this way` };
+  }
+
+  const safe = {};
+  for (const k of Object.keys(headers || {})) {
+    if (TM_DROP_HEADERS.indexOf(k.toLowerCase()) === -1) safe[k] = headers[k];
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 20000);
+  try {
+    const res = await fetch(url, {
+      method: "GET",
+      headers: safe,
+      credentials: "include",
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      bgLog(`[background] ticketmaster facets via the worker: HTTP ${res.status}`);
+      return { ok: false, status: res.status };
+    }
+    const body = await res.json();
+    bgLog(`[background] ticketmaster facets via the worker: HTTP ${res.status}, ` +
+      `${(body.facets || []).length} facet(s) — the page request was blocked, not the event`);
+    return { ok: true, status: res.status, body };
+  } catch (e) {
+    const why = e && e.name === "AbortError" ? "timed out after 20s" : (e && e.message);
+    bgLog(`[background] ticketmaster facets via the worker failed too: ${why}`);
+    return { ok: false, error: why };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const PAGE_EVENT_KEY = "pageEventIds";
 
 async function rememberPageEventId(tabId, site, eventId, url) {
@@ -984,6 +1049,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "ADAPTER_READY") {
     rememberPageEventId(tabId, message.site, message.eventId, message.url);
+  }
+  if (message.type === "TM_FACETS_FETCH") {
+    fetchFacetsFromWorker(message.url, message.headers)
+      .then((r) => sendResponse(r))
+      .catch((e) => sendResponse({ ok: false, error: e && e.message }));
+    return true;
   }
   if (message.type === "GET_PAGE_EVENT_ID") {
     // The popup asks about the ACTIVE tab, so it passes the id -- sender.tab

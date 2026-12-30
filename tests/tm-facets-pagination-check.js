@@ -54,6 +54,18 @@ const firstPage = () => ({
 
 function stubFetch(responses, opts) {
   const calls = [];
+  // The shipped code routes each page through facetsRequest, which applies the
+  // timeout and retries a refused request through the service worker. That
+  // belongs to tm-scan-failure-check; what matters here is page-walking, so
+  // stand it in with a faithful pass-through: same { ok, status, body } shape,
+  // and a rejection still propagates so "a thrown request keeps page one"
+  // exercises the real catch. The wiring checks below pin that the production
+  // code still calls the real one.
+  global.facetsRequest = async (url, headers) => {
+    const r = await global.fetch(url, { method: "GET", headers, credentials: "include" });
+    if (!r.ok) return { ok: false, status: r.status, body: null, via: "page" };
+    return { ok: true, status: r.status, body: await r.json(), via: "page" };
+  };
   global.fetch = (url) => {
     calls.push(url);
     // != null, not truthiness: throwAfter 0 means "throw on the first call".
@@ -151,7 +163,20 @@ function stubFetch(responses, opts) {
 
   out("");
   out("--- wiring ---");
-  check("the fetch runs the pages through it", /followFacetPages\(data, headers, params\)/.test(src));
+  check("the fetch runs the pages through it",
+    /followFacetPages\(response\.body, headers, params, src\.root\)/.test(src));
+  // A resale page-two link is relative to offeradapter. Resolving it against
+  // the services root would send page two of a resale scan to the host that
+  // just refused page one, and the break above would read as "no more pages".
+  check("and the paging root travels with them",
+    /function followFacetPages\(first, headers, params, root\)/.test(src) &&
+    /facetsNextUrl\(first, root\)/.test(src) &&
+    /facetsNextUrl\(more, root\)/.test(src) &&
+    /function facetsNextUrl\(data, root\)/.test(src));
+  check("each page goes through the shared request path",
+    /await facetsRequest\(next, headers\)/.test(src) && !/await fetch\(next,/.test(src));
+  check("the timeout is a real abort, not just a flag",
+    /new AbortController\(\)/.test(src) && /controller\.abort\(\)/.test(src));
   check("the page count is logged", /followed \$\{pages\} pages/.test(src));
 
   out(fail ? "\n" + fail + " FAILURES" : "\nall passed");

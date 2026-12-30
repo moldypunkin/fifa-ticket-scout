@@ -42,7 +42,7 @@ document.addEventListener("DOMContentLoaded", () => {
       loadData();
     }
     if (message.type === "SCAN_PROGRESS") {
-      updateScanProgress(message.performanceId, message.completed, message.total, message.status, message.eta);
+      updateScanProgress(message.performanceId, message.completed, message.total, message.status, message.eta, message.error);
     }
     if (message.type === "LICENSE_CHANGED") {
       chrome.runtime.sendMessage({ type: "GET_LICENSE" }, (resp) => {
@@ -3414,10 +3414,39 @@ function updateScanAgo() {
 }
 setInterval(updateScanAgo, 60000);
 
-function updateScanProgress(perfId, completed, total, status, eta) {
+function updateScanProgress(perfId, completed, total, status, eta, error) {
   // Only update progress for the currently displayed game
   // currentPerfId is now a compound key (site:perfId), so compare the perfId suffix
   if (perfId && currentPerfId && !currentPerfId.endsWith(perfId)) return;
+
+  // A failed scan is over, and nothing further down resets the "Scanning..."
+  // empty state that startScan put up -- so before this branch existed the
+  // popup sat on it for the life of the window while the reason sat in the
+  // log. It also fell through to the percentage line below with completed and
+  // total both undefined, which printed "NaN%".
+  if (status === "error") {
+    document.getElementById("dashboard").style.display = "none";
+    document.getElementById("noData").style.display = "block";
+    document.getElementById("liveBadge").style.display = "none";
+    document.getElementById("emptyTitle").textContent = "Scan failed";
+    document.getElementById("emptyHint").textContent = error ||
+      "The scan stopped before it returned any inventory. The scan log has the reason.";
+    const action = document.getElementById("emptyAction");
+    if (action) action.style.display = "none";
+    const failBtn = document.getElementById("scanBtn");
+    if (failBtn) failBtn.disabled = false;
+    const failBtnText = document.getElementById("scanBtnText");
+    if (failBtnText) failBtnText.textContent = "Try Again";
+    const failProgress = document.getElementById("scanProgress");
+    if (failProgress) failProgress.style.display = "none";
+    return;
+  }
+
+  // The Ticketmaster path reports "complete" where the FIFA path reports
+  // "done", so every consumer that tested only for "done" -- this function,
+  // the button reset, the badge -- never saw a Ticketmaster scan finish.
+  if (status === "complete") status = "done";
+
   const pct = Math.round((completed / total) * 100);
   document.getElementById("progressFill").style.width = pct + "%";
 

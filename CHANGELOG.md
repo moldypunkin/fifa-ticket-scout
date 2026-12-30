@@ -4,6 +4,70 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 30, 2026 — v3.11.8
+
+### A Refused Ticketmaster Scan Sat On "Scanning..." Forever
+
+Pressing Scan Tickets on an event Ticketmaster would not answer for left the popup on "Scanning..." at
+`NaN%` until the tab was closed. `updateScanProgress` had a branch for `scanning` and one for `done` and
+none at all for `error`, so a scan that failed never reported anything: the percentage was computed from a
+count that never arrived, and the button stayed disabled. The empty state now says "Scan failed", carries
+the reason, re-enables the button and offers "Try Again".
+
+The scan path also posted `status: "complete"` where every consumer in the extension tests for `"done"`.
+The popup now accepts both. That mismatch is still on the wire for the background's Supabase sync, which
+has therefore never fired for a Ticketmaster scan; it is noted here rather than fixed, because changing what
+goes on the wire touches every other adapter.
+
+### The Inventory Request Was Refused And The Log Blamed The Event Id
+
+Neither facets request had a timeout, so a request that never came back held the scan open indefinitely.
+Both now abort after 20 seconds.
+
+When a request *was* refused, the page saw only `Failed to fetch` — a 403 carrying no
+`Access-Control-Allow-Origin` is indistinguishable from a network failure in the page — and
+the scout reported "it may be a resale-only listing, which is served by a different system." That sentence
+was a guess printed unconditionally, and it sent two rounds of debugging after a problem that did not exist.
+A refusal is now retried through the service worker, where host permissions apply and page CORS does not, so
+the real status is recovered and reported: "Ticketmaster answered the inventory request with HTTP 403." The
+404 guess and the candidate ranking are printed only when the status actually could be a wrong id.
+
+### Ticketmaster Was Asked For A Dimension One Of Its Hosts Does Not Have
+
+Ticketmaster serves inventory from `services.ticketmaster.com` and `offeradapter.ticketmaster.com`, and the
+two do not publish the same dimensions. `offeradapter` has no `section` dimension at all, and asking it for
+one is answered with a 403 rather than an empty result. The query shape now belongs to the source rather
+than being shared: primary groups by `section`, the resale host gets the shape the page itself sends,
+verified against a 610 kB response captured on the page. Dropping `section` costs nothing, because the
+background already takes the block from the decoded place id before it looks at `facet.section`.
+
+### And That Second Host Turned Out To Be A Copy Of The First
+
+The merge asked both hosts on every scan. On the Chick-fil-A Peach Bowl both answered 1362 facets and 1399
+offers, and the merged body held 2798 embedded offers under 1399 **distinct** offer ids —
+exactly half. The same offers, twice, despite `offeradapter` being asked only for resale inventory. It is
+also unnecessary: the primary query filters on nothing but availability and groups by `inventoryType`, so
+resale listings have always come back on `services`. Across every event tested the second host produced no
+seat the first did not have.
+
+It is now a fallback, asked only when primary leaves the scan with nothing — whether that is
+a refusal or a 200 with no facets in it. That keeps the one case it was built for, a primary refused
+outright, without sending a second preflighted credentialed request and a duplicate of every facet on every
+ordinary event. Seat counts were never wrong, because duplicates collapsed on the place id, but every
+per-facet figure in the log was doubled.
+
+### The Fallback Cache Was Keeping Its Own Echo
+
+Where Ticketmaster loads a seat map the page fetches facets itself, and the scout keeps the last such
+response to fall back on. The fetch wrapper that feeds the store fires for every ISMDS response in the page
+— including the scan's own, which go through `window.fetch` like any other. So the store
+filled with echoes of our own traffic and logged them as "the page's own": a capture 8ms after our primary
+answered carrying our own 1362 facets, and on another event a capture of 0 facets 1ms after our own empty
+answer. An echo is worse than nothing, because a request that succeeded needs no fallback and one that was
+refused leaves no response to clone. The scan now records every URL it asks for and the store ignores them.
+
+---
+
 ## December 30, 2026 — v3.11.7
 
 ### Getting Past A Ticketmaster Queue Left The Seat Map Unscanned

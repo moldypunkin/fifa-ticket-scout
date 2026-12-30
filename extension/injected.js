@@ -9,7 +9,7 @@
   // Three debugging rounds in this project were spent on results produced by a
   // build that had not been reloaded, which is indistinguishable from a change
   // that did not work. Compare this against what package.py prints.
-  const BUILD_STAMP = "eeda2b36";
+  const BUILD_STAMP = "c1fb0fe0";
   
   // Detect which ticketing site we're on
   const isTicketmaster = window.location.hostname.includes('ticketmaster.com');
@@ -295,13 +295,19 @@
         `${capStats.parsed} parsed as JSON, ${capStats.notJson} not JSON, ` +
         `${capStats.posted} sent to the service worker`);
       if (isTicketmaster) {
-        // Ticketmaster is scan-only: MATCH_PATTERNS is deliberately empty and
-        // nothing is ever passively captured, so "nothing matched" is the
-        // designed behaviour rather than a fault. Saying "the inventory
-        // endpoint is not covered" here sent two debugging rounds after a
-        // problem that did not exist.
+        // Ticketmaster is scan-driven: MATCH_PATTERNS is deliberately empty
+        // and nothing here is posted to the service worker, so "nothing
+        // matched" is the designed behaviour rather than a fault. Saying "the
+        // inventory endpoint is not covered" here sent two debugging rounds
+        // after a problem that did not exist.
+        //
+        // The ISMDS facets the page fetches ARE kept, in the page, by
+        // rememberFacets in ticketmaster-adapter.js — a cache the scan falls
+        // back on when the resale host refuses it. That is not this counter,
+        // which only ever describes what was posted to the worker.
         console.log(`[${SITE_TAG}] passive capture is off on Ticketmaster by design — ` +
-          `inventory comes from the scan, not from watching the page.`);
+          `inventory comes from the scan, which falls back to the facets the ` +
+          `page fetched itself (see rememberFacets) if Ticketmaster refuses it.`);
       } else if (capStats.matched === 0) {
         console.log(`[${SITE_TAG}] nothing matched ${JSON.stringify(MATCH_PATTERNS)} — the ` +
           `inventory endpoint is not covered by it.`);
@@ -2374,6 +2380,20 @@
 
     const response = await originalFetch.apply(this, args);
 
+    // Where Ticketmaster loads a seat map, the page fetches ISMDS facets
+    // itself; hand the body to the adapter, which keeps it and uses it only if
+    // its own request is refused. The adapter drops the ones that are its own
+    // requests coming back -- they arrive here too, and an echo of a request
+    // that worked is no use as a fallback for one that did not.
+    // Nothing is sent to the service worker here — passive capture stays off.
+    if (isTicketmaster && String(url).indexOf('/api/ismds') !== -1 &&
+        String(url).indexOf('/facets') !== -1) {
+      response.clone().json().then((b) => {
+        const a = window.__ticketmasterAdapter;
+        if (a && a.rememberFacets) a.rememberFacets(String(url), b);
+      }).catch(() => {});
+    }
+
     if (isTicketmasterAM) {
       response.clone().text().then((t) => {
         noteAmHostEventId(url, t);
@@ -2636,16 +2656,41 @@
         // RESELLER rather than the primary seller, inventory lives in the
         // TMOL/VVS resale system, which this scan does not read. Say that,
         // rather than the flat "no data" that reads like a bug.
-        console.log(`[TM] facets returned nothing for ${eventId} (${eventId.length} chars). ` +
-          `If the request 404'd, either the id is wrong — compare it against the ` +
-          `url logged above — or Ticketmaster is only reselling this event, in ` +
-          `which case its inventory is not in ISMDS and the candidate ranking ` +
-          `below shows where it actually is.`);
+        // Only a 404, or a failure that never reached Ticketmaster at all, can
+        // mean the id is wrong or that the event is served from somewhere other
+        // than ISMDS. Once a status comes back the service has answered about
+        // this very event, and both of those guesses are false. The Denver
+        // wild-card log carried "if the request 404'd" and "Ticketmaster is only
+        // reselling this event" three lines under a confirmed 403 -- and
+        // promised a candidate ranking that never appeared, because
+        // reportCandidates is suppressed on Ticketmaster by design.
+        const facetsStatus = window.__ticketmasterAdapter.lastFacetsStatus
+          ? window.__ticketmasterAdapter.lastFacetsStatus()
+          : null;
+        if (facetsStatus == null || facetsStatus === 404) {
+          console.log(`[TM] facets returned nothing for ${eventId} (${eventId.length} chars). ` +
+            `Either the id is wrong — compare it against the url logged above — or ` +
+            `Ticketmaster is only reselling this event, in which case its inventory is ` +
+            `not in ISMDS and the ranking below shows what the page fetched instead.`);
+          reportCandidates();
+        } else {
+          console.log(`[TM] facets returned nothing for ${eventId} (${eventId.length} chars) ` +
+            `because Ticketmaster answered HTTP ${facetsStatus}. The id reached the right ` +
+            `service and it answered about this event, so the id is not wrong and the ` +
+            `inventory is not somewhere else — the request was refused.`);
+        }
+        // The adapter now says WHY. Reporting the resale-only guess for every
+        // empty result told a Denver wild-card scan its inventory lived
+        // elsewhere when the truth was that the browser refused the request
+        // before Ticketmaster ever answered it.
+        const why = window.__ticketmasterAdapter.lastFacetsFailure
+          ? window.__ticketmasterAdapter.lastFacetsFailure()
+          : null;
         window.postMessage({
           type: "FIFA_TICKET_SCOUT_SCAN_ERROR",
           eventId,
           performanceId: eventId,
-          error: "Ticketmaster returned no inventory for this event — it may be a " +
+          error: why || "Ticketmaster returned no inventory for this event — it may be a " +
             "resale-only listing, which is served by a different system.",
         }, "*");
         return;
