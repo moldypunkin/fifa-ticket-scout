@@ -133,6 +133,34 @@ async function getCurrentTabUrl() {
   } catch { return ""; }
 }
 
+// What the ADAPTER resolved from the page, for the active tab.
+//
+// The popup can only parse the tab's address bar. The adapter, running in the
+// page, also reads link[rel=canonical], og:url, JSON-LD and a meta tag -- so
+// on a page that names its event in the DOM and not the url, the adapter knew
+// the id while the popup said "Could not find event ID". Coming out of a
+// Ticketmaster queue lands on exactly such a page, which is why a seat map
+// sitting in plain view could not be scanned.
+//
+// Returns null freely: every caller falls back to the url, which is right for
+// the ordinary /event/<id> page and costs nothing when this is empty.
+async function pageEventIdFor(url, wantSite) {
+  try {
+    if (!/ticketmaster\.com/.test(url)) return null;
+    const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+    if (!tab || tab.id == null) return null;
+    const got = await chrome.runtime.sendMessage({ type: "GET_PAGE_EVENT_ID", tabId: tab.id });
+    if (!got || !got.eventId) return null;
+    // Guard against a stale entry from an earlier page in the same tab: the
+    // site has to agree, and so does the host it was resolved on.
+    if (got.site !== (wantSite || "ticketmaster")) return null;
+    try {
+      if (got.url && new URL(got.url).hostname !== new URL(url).hostname) return null;
+    } catch (e) { /* an unparseable stored url is not a reason to refuse */ }
+    return got.eventId;
+  } catch (e) { return null; }
+}
+
 // Ticketmaster uses TWO id formats, and this code only knew the older one:
 //   legacy hex   /event/0F006482E69174BF
 //   current      /event/Z7r9jZ1A7qIaF     <- alphanumeric, mixed case
@@ -203,15 +231,17 @@ function siteFromUrl(url) {
 }
 
 function loadData() {
-  getCurrentTabUrl().then((url) => {
+  getCurrentTabUrl().then((url) => pageEventIdFor(url).then((pageEventId) => {
     const isFifaSite = /\.tickets\.fifa\.com/.test(url);
     const isTicketmasterSite = /ticketmaster\.com/.test(url);
     const isSeatMap = isFifaSite && (/perfId=/.test(url) || /\/seat\//.test(url) || /\/performance\/\d+/.test(url));
     // Mirrors getTicketmasterEventId() in ticketmaster-adapter.js for the
-    // url-based shapes. The adapter also reads the canonical link and JSON-LD,
-    // which the popup cannot see — on a page where the id exists only in the
-    // DOM the adapter will scan but the popup will not recognise the page.
-    const tmEventId = ticketmasterEventIdFromUrl(url);
+    // url-based shapes, then falls back to what the adapter itself resolved
+    // from the page. That fallback is the fix for the queue: the adapter reads
+    // the canonical link, og:url and JSON-LD, none of which the popup can see,
+    // so a page identifying its event only in the DOM used to be unscannable
+    // here even though the adapter had the id in hand.
+    const tmEventId = ticketmasterEventIdFromUrl(url) || pageEventId;
     const tmEventMatch = tmEventId;
     const isTicketmasterEvent = !!tmEventId;
     // SeatGeek event ids are the trailing numeric path segment — same rule the
@@ -552,7 +582,7 @@ function loadData() {
       setBrand(currentSite);
       renderDashboard(game);
     });
-  });
+  }));
 }
 
 function showEmpty(detected) {
@@ -3249,7 +3279,7 @@ function handleSaveAlerts() {
 const PASSIVE_CAPTURE_SITES = Object.keys(PASSIVE_SITE_LABELS);
 
 function startScan() {
-  getCurrentTabUrl().then((url) => {
+  getCurrentTabUrl().then((url) => pageEventIdFor(url).then((pageEventId) => {
     const tabSite = siteFromUrl(url);
 
     // Without this branch these sites fall through to the FIFA path below,
@@ -3287,12 +3317,20 @@ function startScan() {
     }
 
     if (tabSite === "ticketmaster") {
-      // Ticketmaster scan
-      const eventId = ticketmasterEventIdFromUrl(url);
-      
+      // Ticketmaster scan. The url first, then whatever the adapter resolved
+      // from the page -- without the second the scan was impossible on any
+      // page that carries no /event/<id>, which is where a queue leaves you.
+      const eventId = ticketmasterEventIdFromUrl(url) || pageEventId;
+
       if (!eventId) {
-        alert("Could not find event ID. Navigate to a Ticketmaster event page with a seating map.");
+        alert("Could not find event ID. Open the Ticketmaster event page with the seating map " +
+          "and give it a few seconds to load, then try again.");
         return;
+      }
+      if (!ticketmasterEventIdFromUrl(url)) {
+        // Worth a line: this is the path that used to dead-end, so when it
+        // works the log should say which id was used and where it came from.
+        console.log("[FIFA Scout] event id came from the page, not the url:", eventId);
       }
       
       console.log("[FIFA Scout] Starting Ticketmaster scan for event:", eventId);
@@ -3357,7 +3395,7 @@ function startScan() {
         document.getElementById("emptyAction").style.display = "none";
       });
     });
-  });
+  }));
 }
 
 function updateScanAgo() {

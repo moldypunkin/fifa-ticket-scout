@@ -4,6 +4,39 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 30, 2026 — v3.11.7
+
+### Getting Past A Ticketmaster Queue Left The Seat Map Unscanned
+
+A queue sends the buyer to `queue.ticketmaster.com`, holds them there for as long as it likes, and then hands
+them to the event page without reloading the tab. Both halves of the scout were defeated by that.
+
+The adapter looked for the event id forty times at half-second intervals and then called `clearInterval` —
+twenty seconds, once, permanently. Every queue is longer than twenty seconds, so by the time the seat map
+arrived the only thing watching for it had already given up and logged itself idle. It now keeps that same
+fast twenty-second window, then slows to one look every three seconds and keeps watching for as long as the
+tab is open, restarting the fast window whenever the address changes. It also listens for `popstate`, because
+the hand-off is a client-side navigation and no page load ever happens.
+
+The second half is why the popup stayed blank even when the adapter did find the event. The adapter announced
+it with a `FIFA_TICKET_SCOUT_ADAPTER_READY` message that **nothing in the extension listened for** — ten
+adapters have been posting it into the void. Meanwhile the popup resolved the event only from the tab's
+address, while the adapter resolves it five ways, including from the page's own canonical link, `og:url`,
+JSON-LD and meta tags. On a page whose id lives only in the markup the scan ran and the popup refused to admit
+the page existed. That message is now relayed through to the service worker, kept per tab in
+`chrome.storage.session` so it survives the worker being shut down mid-queue, and offered to the popup as a
+fallback — the address is still tried first, and the stored id is used only when its site and its host both
+match the tab, so a stale entry cannot resurrect the previous event in a reused tab.
+
+Repeated identical errors from the id lookup are now logged once rather than on every pass. With the watcher
+no longer stopping, a throw would otherwise have printed every three seconds for the life of the tab and
+flushed everything useful out of Download Logs.
+
+Two lines in the log say which path carried a scan: `[TM] url changed, looking again` when the hand-off was
+noticed, and `event id came from the page, not the url` when the fallback was what found it.
+
+---
+
 ## December 30, 2026 — v3.11.6
 
 ### A Ticketmaster GA Floor Read As The Most Expensive Seat In It

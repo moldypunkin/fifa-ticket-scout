@@ -854,9 +854,50 @@ async function autoPullExport(tabId, gameKey, game) {
 chrome.tabs.onRemoved.addListener((tabId) => { delete autoPull[tabId]; });
 // ==== auto-pull — END =====================================================
 
+// ==== page-resolved event ids ============================================
+//
+// What an adapter worked out from the PAGE, kept per tab so the popup can ask
+// for it. The popup resolves Ticketmaster events by parsing the tab's address
+// bar, which is all it can see -- but the adapter also reads the canonical
+// link, og:url, JSON-LD and a meta tag, and on a page that names its event in
+// only those places the popup used to refuse to scan something the adapter had
+// already identified. Coming out of a queue is exactly that page.
+//
+// storage.session, not a plain object: the service worker is killed freely and
+// a queue can outlast several of its lifetimes. Memory-only, so it is gone
+// when Chrome closes, and never written to disk.
+const PAGE_EVENT_KEY = "pageEventIds";
+
+async function rememberPageEventId(tabId, site, eventId, url) {
+  if (tabId == null || !site || !eventId) return;
+  const got = await chrome.storage.session.get(PAGE_EVENT_KEY);
+  const all = got[PAGE_EVENT_KEY] || {};
+  const prev = all[tabId];
+  if (prev && prev.site === site && prev.eventId === eventId) return;
+  all[tabId] = { site, eventId, url: url || "", at: Date.now() };
+  await chrome.storage.session.set({ [PAGE_EVENT_KEY]: all });
+  bgLog(`[background] ${site}: page resolved event ${eventId} on tab ${tabId}` +
+    (prev && prev.eventId !== eventId ? ` (was ${prev.eventId})` : ""));
+}
+
+async function getPageEventId(tabId) {
+  if (tabId == null) return null;
+  const got = await chrome.storage.session.get(PAGE_EVENT_KEY);
+  return (got[PAGE_EVENT_KEY] || {})[tabId] || null;
+}
+
+async function forgetPageEventId(tabId) {
+  const got = await chrome.storage.session.get(PAGE_EVENT_KEY);
+  const all = got[PAGE_EVENT_KEY] || {};
+  if (!(tabId in all)) return;
+  delete all[tabId];
+  await chrome.storage.session.set({ [PAGE_EVENT_KEY]: all });
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   delete tabGameMap[tabId];
   removeScannedGamesForTab(tabId);
+  forgetPageEventId(tabId);
 });
 
 // On page refresh/navigation, clear scanned state so auto-scan fires again
@@ -940,6 +981,15 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   if (message.type === "AUTO_PULL_ARM") {
     autoPullArm(tabId, message.url);
+  }
+  if (message.type === "ADAPTER_READY") {
+    rememberPageEventId(tabId, message.site, message.eventId, message.url);
+  }
+  if (message.type === "GET_PAGE_EVENT_ID") {
+    // The popup asks about the ACTIVE tab, so it passes the id -- sender.tab
+    // is the popup itself here, not the page.
+    getPageEventId(message.tabId).then((v) => sendResponse(v)).catch(() => sendResponse(null));
+    return true;
   }
   if (message.type === "START_TICKETMASTER_SCAN") {
     if (!message.eventId) return;

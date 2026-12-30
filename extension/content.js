@@ -199,6 +199,22 @@ window.addEventListener("message", (event) => {
     });
   }
 
+  // The adapter resolved an event id off the PAGE. Ten adapters have posted
+  // this message since they were written and nothing listened to it, so the
+  // id died here -- while the popup, which launches the scan, can only parse
+  // the tab's address bar. On any page that identifies its event in the DOM
+  // rather than the url (coming out of a Ticketmaster queue is the one that
+  // bites) the adapter knew the id and the popup said "Could not find event
+  // ID". Forward it so the popup has something to fall back on.
+  if (event.data?.type === "FIFA_TICKET_SCOUT_ADAPTER_READY") {
+    safeSendMessage({
+      type: "ADAPTER_READY",
+      site: event.data.site,
+      eventId: event.data.eventId,
+      url: event.data.url || location.href,
+    });
+  }
+
   if (event.data?.type === "FIFA_TICKET_SCOUT_LOG") {
     queueLog(event.data.line);
   }

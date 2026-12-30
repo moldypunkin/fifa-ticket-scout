@@ -38,6 +38,12 @@
     return /(^|\.)am\.ticketmaster\.com$/i.test(window.location.hostname);
   }
 
+  // Said once per distinct message, not once per look. The watcher below now
+  // runs for as long as the tab lives, so anything throwing in here would
+  // print every 3 seconds forever -- and these lines are relayed into
+  // Download Logs, where a flood evicts the entries that explain anything.
+  let idErrorLogged = null;
+
   function getTicketmasterEventId() {
     try {
       // 1. The usual shape: /event/0F006482E69174BF
@@ -91,7 +97,10 @@
 
       return null;
     } catch (e) {
-      console.log("[TM] Error extracting event ID:", e.message);
+      if (idErrorLogged !== e.message) {
+        idErrorLogged = e.message;
+        console.log("[TM] Error extracting event ID:", e.message);
+      }
       return null;
     }
   }
@@ -326,36 +335,93 @@
   if (isTicketmasterSite()) {
     console.log('[TM] Ticketmaster site detected, waiting for page load...');
 
-    let attempts = 0;
-    const MAX_ATTEMPTS = 40; // ~20s
-    const checkReady = setInterval(() => {
-      const eventId = getTicketmasterEventId();
-      if (eventId) {
-        clearInterval(checkReady);
-        // The url too: an id that looks plausible but is truncated, or came
-        // from the wrong source, is otherwise indistinguishable from a good one
-        // until the facets request 404s.
-        console.log(`[TM] Event ID found: ${eventId} (${eventId.length} chars) ` +
-          `from ${window.location.href}`);
+    // The search has to OUTLIVE A QUEUE.
+    //
+    // This was 40 attempts at 500ms and then clearInterval: twenty seconds,
+    // once, for good. A Ticketmaster queue holds you far longer than that, on
+    // a page carrying no event id, and the release into the seatmap is a
+    // client-side navigation — no new document, so no fresh injection of this
+    // script. The adapter had already logged "adapter idle" and stopped before
+    // the page that HAS the id ever appeared, so the one component able to
+    // read it off the DOM was dead on arrival.
+    //
+    // Now: poll fast for the first 20s exactly as before, then slow down and
+    // keep going for as long as the tab lives, and start the fast window over
+    // whenever the url changes. The cost of the slow phase is one regex on
+    // location.pathname plus, at most, a querySelectorAll over the page's
+    // ld+json blocks every 3 seconds.
+    const FAST_MS = 500;
+    const SLOW_MS = 3000;
+    const FAST_ATTEMPTS = 40; // ~20s, the budget the one-shot poll had
 
-        // Notify content script that adapter is ready
-        window.postMessage({
-          type: 'FIFA_TICKET_SCOUT_ADAPTER_READY',
-          site: 'ticketmaster',
-          eventId: eventId
-        }, '*');
-        return;
+    let attempts = 0;
+    let announced = null;
+    let lastUrl = window.location.href;
+    let idleLogged = false;
+    let timer = null;
+
+    function announce(eventId, why) {
+      announced = eventId;
+      // The url too: an id that looks plausible but is truncated, or came
+      // from the wrong source, is otherwise indistinguishable from a good one
+      // until the facets request 404s.
+      console.log(`[TM] Event ID found: ${eventId} (${eventId.length} chars) ` +
+        `from ${window.location.href}${why ? ' — ' + why : ''}`);
+
+      // Notify content script that adapter is ready. This is also the ONLY
+      // route by which the id reaches the popup when the url does not carry
+      // it: the popup parses the tab address and cannot read this page.
+      window.postMessage({
+        type: 'FIFA_TICKET_SCOUT_ADAPTER_READY',
+        site: 'ticketmaster',
+        eventId: eventId,
+        url: window.location.href
+      }, '*');
+    }
+
+    function tick() {
+      // A client-side navigation is the queue's exit, and it is also the only
+      // signal that this is now a different event. Restart the fast window so
+      // the new page gets the same 20s of attention the first one got.
+      if (window.location.href !== lastUrl) {
+        const from = lastUrl;
+        lastUrl = window.location.href;
+        attempts = 0;
+        idleLogged = false;
+        schedule(FAST_MS);
+        console.log(`[TM] url changed, looking again: ${from} -> ${lastUrl}`);
       }
-      if (++attempts >= MAX_ATTEMPTS) {
-        clearInterval(checkReady);
+
+      const eventId = getTicketmasterEventId();
+      if (eventId && eventId !== announced) {
+        announce(eventId, announced ? 'replaces ' + announced : null);
+        // Keep watching rather than returning: one tab can go event -> queue
+        // -> seatmap -> another event without ever reloading.
+      }
+
+      attempts++;
+      if (attempts === FAST_ATTEMPTS && !announced && !idleLogged) {
+        idleLogged = true;
         // Every other adapter logs the url it failed on; this one did not,
-        // which left "adapter idle" with nothing to act on.
-        console.log('[TM] No event ID on this page — adapter idle. Url was: ' +
+        // which left "adapter idle" with nothing to act on. It no longer says
+        // "idle", because it is not: it keeps looking, just less often.
+        console.log('[TM] No event ID after 20s — still watching every ' +
+          (SLOW_MS / 1000) + 's (a queue lands here). Url was: ' +
           window.location.href);
         const canonical = document.querySelector('link[rel="canonical"]');
         if (canonical) console.log('[TM] canonical link: ' + canonical.href);
       }
-    }, 500);
+      if (attempts === FAST_ATTEMPTS) schedule(SLOW_MS);
+    }
+
+    function schedule(ms) {
+      if (timer) clearInterval(timer);
+      timer = setInterval(tick, ms);
+    }
+
+    schedule(FAST_MS);
+    // Cheaper and quicker than waiting for the next tick on a Back/Forward.
+    window.addEventListener('popstate', () => tick());
   }
 
 })();
