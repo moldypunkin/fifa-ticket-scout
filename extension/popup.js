@@ -754,6 +754,13 @@ function dealCaveats(cluster) {
       out.push(text.toLowerCase());
     }
   }
+  // A GA line is priced at the CHEAPEST of its section's listings, so a deal
+  // scored off it is a deal on some of those tickets and not on all 150. The
+  // block table shows the span, but nobody buys from the block table -- say
+  // the top of it here, where the score is actually acted on.
+  if (seat.priceMin != null && seat.priceMax != null && seat.priceMax > seat.priceMin) {
+    out.push(`cheapest of a section running to $${formatPrice(centsToUSD(seat.priceMax))}`);
+  }
   if (!cluster.row) out.push("no row given");
   if (cluster.together == null || cluster.together < 2) {
     // Only worth saying on a multi-seat line, where it is a real limitation.
@@ -1987,8 +1994,24 @@ function renderBlockTable(seats) {
   const groups = {};
   for (const s of seats) {
     const key = s.block;
-    if (!groups[key]) groups[key] = { area: s.area, prices: [] };
-    groups[key].prices.push(centsToUSD(s.price));
+    // A GA row stands for the whole section at once -- Ticketmaster publishes
+    // it as one listing with one count and many offers at different prices --
+    // so `price` is only the cheapest of them and priceMin/priceMax are the
+    // ends it really sells between. Reading `price` alone reported that one
+    // figure as both the cheapest AND the dearest in the section, which is how
+    // a GA floor spanning $666 to $1,788 showed up as a single flat number.
+    // Every other source stores one record per ticket and carries no range, so
+    // both ends fall back to `price` and those blocks are unaffected.
+    const lo = centsToUSD(s.priceMin != null ? s.priceMin : s.price);
+    const hi = centsToUSD(s.priceMax != null ? s.priceMax : s.price);
+    // Running scalars rather than an array of every price: one GA section can
+    // expand to MAX_EXPAND (50,000) rows and `Math.min(...arr)` passes each as
+    // its own argument, which is a stack the engine need not have.
+    let g = groups[key];
+    if (!g) g = groups[key] = { area: s.area, count: 0, min: Infinity, max: -Infinity };
+    g.count++;
+    if (lo < g.min) g.min = lo;
+    if (hi > g.max) g.max = hi;
   }
 
   const sorted = Object.entries(groups).sort((a, b) =>
@@ -1997,15 +2020,15 @@ function renderBlockTable(seats) {
 
   tbody.innerHTML = sorted
     .map(([block, data]) => {
-      const min = Math.min(...data.prices);
-      const max = Math.max(...data.prices);
+      const min = data.min;
+      const max = data.max;
       const areaDisplay =
         data.area.length > 26 ? data.area.substring(0, 24) + "\u2026" : data.area;
 
       return `<tr>
         <td>${escapeHtml(block)}</td>
         <td title="${escapeHtml(data.area)}">${escapeHtml(areaDisplay)}</td>
-        <td class="num">${data.prices.length}</td>
+        <td class="num">${data.count}</td>
         <td class="num price">$${formatPrice(min)}</td>
         <td class="num price">$${formatPrice(max)}</td>
       </tr>`;

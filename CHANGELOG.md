@@ -4,6 +4,51 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 30, 2026 — v3.11.6
+
+### A Ticketmaster GA Floor Read As The Most Expensive Seat In It
+
+Calvin Harris at Ariat Arena published its GA floor the way Ticketmaster publishes every general-admission
+section: as ONE listing with a count and no seat numbers — `count: 150` — carrying 68 separate resale offers
+priced anywhere between $666.61 and $1,788.75. The parser stored that as a single record priced at the dearest
+of the 68, so the dashboard read `GAFLR 150 $1,788.75`: the one price in the section nobody could buy at, with
+67 cheaper listings sitting underneath it. Buying from the site quoted far less, which is how it was spotted.
+
+A section published as a count now stores the **cheapest** of its offers as the price, plus both ends of the
+range beside it. The block table shows the span — `$666.61` and `$1,788.75` — instead of printing one figure
+in both the cheapest and the dearest column and calling it each.
+
+The choice of end matters because the CSV carries one price per row and that is the figure TicketPortal
+receives. The top of the range is unreachable while cheaper listings are open; the bottom is at least a real
+listing someone can buy.
+
+Sections that publish their actual seat numbers are unchanged. Each of those records is one seat sold at one
+price, so there is no range to carry, and the existing rule — the dearest offer wins, because those are all-in
+figures for the same seat — still decides it. The scan log now says which end each kind of listing took rather
+than claiming the dearest is always used.
+
+### Best Value Says When A Price Is Only The Cheapest Of Many
+
+A GA line scored off the cheapest of 68 listings ranks better than it deserves, so any line carrying a spread
+now reads `cheapest of a section running to $1,788.75`. The block table already showed the range, but nobody
+buys from the block table.
+
+### The 150 Was Never Ours
+
+Worth recording, because the first suspicion was another clamp like the one removed in v3.7.0: it was not. The
+`Ticketmaster unplaced counts (as published, largest first): GAFLR×150` line printed Ticketmaster's own
+`count` field untouched. Nothing in the extension caps a section's size. Only the price was wrong.
+
+### Tests
+
+`tm-ga-range-check` — 22 checks on a GA facet carrying offers at different prices: that it is priced from the
+cheapest rather than the dearest, that both ends survive on the record and on every row it expands to, that a
+VIP package sets neither end, that offers which agree report no range, that facets publishing real seat places
+keep the dearest-offer rule and carry no range at all, that Best Value flags the spread and flat inventory does
+not, and that the block table reports both ends. Reverting the fix fails nine of them.
+
+---
+
 ## December 18, 2026 — v3.11.5
 
 ### Accessible Seats Are Hidden In The Popup, Not Just The File

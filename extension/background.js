@@ -1769,12 +1769,14 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
       const offerCandidates = (pricedOfferIds.length ? pricedOfferIds : offerIds)
         .map((id) => offerPrices[id])
         .filter((n) => typeof n === "number" && isFinite(n) && n > 0);
-      if (offerCandidates.length > 1) {
-        const lo = Math.min.apply(null, offerCandidates);
-        const hi = Math.max.apply(null, offerCandidates);
-        if (lo !== hi) {
-          offerSpread.push(`${offerCandidates.length} offers ${lo}-${hi}`);
-        }
+      // Hoisted out of the spread log because the GA branch below needs both
+      // ends as well. A facet that names no seats becomes ONE record standing
+      // for every ticket in the section, so the single `price` on it cannot be
+      // the whole truth -- these are what the section is actually sold between.
+      const offerLo = offerCandidates.length ? Math.min.apply(null, offerCandidates) : null;
+      const offerHi = offerCandidates.length ? Math.max.apply(null, offerCandidates) : null;
+      if (offerCandidates.length > 1 && offerLo !== offerHi) {
+        offerSpread.push(`${offerCandidates.length} offers ${offerLo}-${offerHi}`);
       }
       const dollars = facetListPrice(facet)
         ?? (offerCandidates.length ? Math.max.apply(null, offerCandidates) : null);
@@ -1795,6 +1797,19 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
       // Stored in thousandths to match centsToUSD() in the popup.
       const price = dollars != null ? Math.round(dollars * 1000) : null;
       if (price == null) missingPrice++;
+
+      // The same two ends in the same thousandths, for the GA branch only.
+      // A facet that published its seat places stores one record per seat and
+      // each carries the one price that seat sells at, so a range there would
+      // say nothing; a facet that published a count stores one record for all
+      // of them and a range is the only honest thing it can carry.
+      //
+      // listPriceRange, when a facet has one, is reduced to a single figure by
+      // facetListPrice (`min ?? max`), so a facet priced from it has no second
+      // end to report and both of these are that figure.
+      const fromList = facetListPrice(facet) != null;
+      const rangeLo = !fromList && offerLo != null ? Math.round(offerLo * 1000) : price;
+      const rangeHi = !fromList && offerHi != null ? Math.round(offerHi * 1000) : price;
 
       let placedHere = 0;
       for (const compressed of facet.places || []) {
@@ -1863,7 +1878,19 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
             area,
             category,
             tier: VenueTiers.tierFor(venueName, block, ""),
-            price,
+            // The CHEAPEST of the facet's offers, not the dearest the placed
+            // seats above are priced at. One Calvin Harris GA floor published
+            // 68 offers between $666.61 and $1,788.75 under a single count of
+            // 150, and `price` here is the one figure that reaches the CSV and
+            // TicketPortal -- the top of that range is a price no one can buy
+            // at while 67 cheaper listings sit under it, so it was both wrong
+            // and unreachable. The bottom is at least a real listing.
+            price: rangeLo,
+            // ...and the span itself, so nothing is thrown away: the block
+            // table reads these instead of reporting `price` as both the
+            // cheapest and the dearest in the section.
+            priceMin: rangeLo,
+            priceMax: rangeHi,
             exclusive: true,
             site: "ticketmaster",
             accessible: (facet.accessibility || []).length > 0,
@@ -1951,9 +1978,16 @@ async function saveTicketmasterSeats(eventId, facetsData, tabId, site, eventInfo
       return r && r.min != null && r.max != null && r.min !== r.max;
     });
     if (offerSpread.length) {
+      // Which end gets used depends on the facet, so this says both rather
+      // than the one sentence it used to: a facet that named its seat places
+      // still takes the DEAREST (those are all-in figures for the same seat),
+      // while a count-only GA facet takes the CHEAPEST and keeps the span in
+      // priceMin/priceMax, because there the offers are separate listings and
+      // the top of the range is one nobody can buy at.
       bgLog(`[background] Ticketmaster prices: ${offerSpread.length} facet(s) carry offers ` +
-        `at DIFFERENT prices — the dearest is used, so a seat sold under a cheaper ` +
-        `offer will read high. e.g. ${offerSpread.slice(0, 3).join("; ")}`);
+        `at DIFFERENT prices — placed seats take the dearest and will read high; ` +
+        `count-only GA sections take the cheapest and carry the range. ` +
+        `e.g. ${offerSpread.slice(0, 3).join("; ")}`);
     }
 
     if (!priced.length) {
