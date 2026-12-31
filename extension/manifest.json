@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "FIFA Ticket Scout",
-  "version": "3.11.8",
+  "version": "3.12.0",
   "description": "Real-time price tracking for FIFA World Cup 2026 resale tickets. See every seat, every price, at a glance.",
   "permissions": [
     "storage",
@@ -30,7 +30,8 @@
     "*://*.kcstarlight.com/*",
     "https://api.gumroad.com/*",
     "https://yaydpahqlqwesqdddgfi.supabase.co/*",
-    "https://raw.githubusercontent.com/*"
+    "https://raw.githubusercontent.com/*",
+    "https://platform.anytickets.tech/*"
   ],
   "background": {
     "service_worker": "background.js"
@@ -40,6 +41,11 @@
       "matches": ["https://melodic-belekoy-ba321e.netlify.app/*"],
       "js": ["portal-bridge.js"],
       "run_at": "document_start"
+    },
+    {
+      "matches": ["https://platform.anytickets.tech/*"],
+      "js": ["pricing-read.js"],
+      "run_at": "document_idle"
     },
     {
       "matches": ["https://*.ticketmaster.com/*"],

@@ -6233,3 +6233,27 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   return false;
 });
 // ==== checkout fill — END ====
+
+// ==== pricing list — BEGIN (v3.12.0) ====
+// pricing-read.js reads the AI Pricer's events table when TicketPortal opened it for "Fetch list" and sends the
+// rows here. They go on to the portal's tab(s), where portal-bridge.js hands them to the page; the page keeps
+// only a result whose nonce it asked for. Accepted ONLY from a content script of this extension on
+// platform.anytickets.tech, passed ONLY to the portal, and never stored or logged.
+const PRICING_ORIGIN = "https://platform.anytickets.tech";
+const PRICING_PORTAL_TABS = "https://melodic-belekoy-ba321e.netlify.app/*";
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || message.type !== "PRICING_RESULT") return false;
+  let origin = "";
+  try { origin = new URL((sender && sender.url) || "").origin; } catch (_) { origin = ""; }
+  if (!sender || sender.id !== chrome.runtime.id || origin !== PRICING_ORIGIN) { sendResponse({ ok: false }); return false; }
+  const out = { type: "PRICING_RESULT", nonce: String(message.nonce || ""), ok: message.ok === true,
+    error: message.error ? String(message.error).slice(0, 300) : "", rows: Array.isArray(message.rows) ? message.rows : [],
+    total: Number(message.total) || 0, team: message.team || null, pages: Number(message.pages) || 1,
+    readAt: String(message.readAt || "") };
+  chrome.tabs.query({ url: PRICING_PORTAL_TABS }, (tabs) => {
+    (tabs || []).forEach((tab) => chrome.tabs.sendMessage(tab.id, out, () => void chrome.runtime.lastError));
+    sendResponse({ ok: true, portals: (tabs || []).length });
+  });
+  return true;
+});
+// ==== pricing list — END ====

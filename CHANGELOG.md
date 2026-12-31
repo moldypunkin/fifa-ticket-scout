@@ -4,6 +4,24 @@ All notable changes to FIFA Ticket Scout are documented here. Timestamps are in 
 
 ---
 
+## December 31, 2026 — v3.12.0
+
+### Reads the AI Pricer's Events List For TicketPortal's Pricing Checks
+
+TicketPortal's new Reports → Pricing checks keeps a due list of events whose prices need a look. Its
+**Fetch list** button opens platform.anytickets.tech's events page with a `#ts-pricing` marker, and the new
+`pricing-read.js` reads the table there: the site's own event id from each row, every column found by its
+header (so hidden or moved columns do not shift values), and the exact last-sale time from the cell's hover
+text rather than "1h ago". If the site splits the list into pages, the reader fetches the rest. The rows go
+to the background, which passes them only to the portal's tab; the portal checks the count against the
+site's own "Showing 1–30 of 30" before saving anything.
+
+It reads only: no click, no form, no tab opened (the portal opens and closes the page), nothing stored. Pages
+on the site without the marker are untouched. Adds one host permission, `https://platform.anytickets.tech/*`.
+`tests/pricing-read-check.js` holds all of it.
+
+---
+
 ## December 30, 2026 — v3.11.8
 
 ### A Refused Ticketmaster Scan Sat On "Scanning..." Forever

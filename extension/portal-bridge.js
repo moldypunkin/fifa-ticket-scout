@@ -1,4 +1,4 @@
-// Portal bridge (v3.6.0) — runs ONLY on TicketPortal (manifest: one match).
+// Portal bridge (v3.6.0; pricing list v3.12.0) — runs ONLY on TicketPortal (manifest: one match).
 //
 // The portal's "⇢ Load for checkout" fetches the account's card through its own
 // Edge function and posts it to this page's window. This script accepts it only
@@ -28,5 +28,15 @@
     } catch (e) {
       reply({ ok: false, error: "Ticket Scout was updated — refresh this page" });
     }
+  });
+
+  // v3.12.0: the Pricing checks list read on platform.anytickets.tech (pricing-read.js) comes back through the
+  // background. Only this extension's own messages are passed on, and only to this page.
+  chrome.runtime.onMessage.addListener((m, sender) => {
+    if (!sender || sender.id !== chrome.runtime.id || sender.tab) return;
+    if (!m || m.type !== "PRICING_RESULT") return;
+    window.postMessage({ type: "TS_PRICING_RESULT", nonce: m.nonce, ok: m.ok, error: m.error, rows: m.rows,
+      total: m.total, team: m.team, pages: m.pages, readAt: m.readAt,
+      version: chrome.runtime.getManifest().version }, PORTAL_ORIGIN);
   });
 })();
